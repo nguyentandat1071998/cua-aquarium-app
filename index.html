@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 862;
+  const APP_VERSION = 863;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -30007,7 +30007,23 @@ function qtTinh(q, du) {
     tien = dat ? g : 0;
   } else if (q.cachTinh === 'bac_thang') {
     const bac = [...(q.bac || [])].sort((a, b) => (Number(a.den) || 0) - (Number(b.den) || 0));
-    if (bac.length && v > (Number(q.batDauTu) || 0)) {
+    if (bac.length && v > (Number(q.batDauTu) || 0) && q.luyTien) {
+      // Lũy tiến theo từng phần: mỗi bậc chỉ nhân trên phần nằm trong bậc đó (bậc đầu tính từ 0, bậc cuối gồm cả phần vượt quá).
+      // Bậc % lấy % của phần tiền tương ứng: phần = tiền × (khoảng trong bậc / chỉ số) — VD hàng hỏng: khoảng 100→120% = 20% mốc.
+      const nhan = bac.some(b => b.donVi === '%') ? (qtChiSo(qtCoSoNhan(q), q, du) || 0) : 0, dv = QT_CO_SO[q.coSo]?.donVi || '';
+      const phan = []; let lo = 0;
+      bac.forEach((b, i) => {
+        const hi = i === bac.length - 1 ? Math.max(v, Number(b.den) || 0) : (Number(b.den) || 0);
+        const khoang = Math.max(0, Math.min(v, hi) - lo);
+        if (khoang > 0) {
+          if (b.donVi === '%') { const p = v > 0 ? nhan * khoang / v : 0, t = p * (Number(b.giaTri) || 0) / 100; tien += t;
+            phan.push(`${fmt(Math.round(lo))}–${fmt(Math.round(Math.min(v, hi)))}${dv}: ${b.giaTri}% × ${fmt(Math.round(p))} = ${fmt(Math.round(t))}`); }
+          else { tien += Number(b.giaTri) || 0; phan.push(`${fmt(Math.round(lo))}–${fmt(Math.round(Math.min(v, hi)))}${dv}: ${fmt(b.giaTri)}`); }
+        }
+        lo = Math.max(lo, hi);
+      });
+      ghiChu = phan.join(' · ');
+    } else if (bac.length && v > (Number(q.batDauTu) || 0)) {
       const b = bac.find(x => v <= (Number(x.den) || 0)) || bac[bac.length - 1];
       if (b.donVi === '%') {
         const nhan = qtChiSo(qtCoSoNhan(q), q, du) || 0;
@@ -30061,6 +30077,11 @@ function qtMoTa(q) {
   if (q.cachTinh === 'phan_tram') return `${String(g).replace('.', ',')}% × ${cs}${nh}${tr}`;
   if (q.cachTinh === 'moi_don_vi') return `${fmt(g)}đ × ${cs}${nh}${tr}`;
   if (q.cachTinh === 'co_dinh_neu') return `${fmt(g)}đ nếu ${cs}${nh}${tr} ${QT_SO_SANH[q.soSanh || '>=']} ${fmt(Number(q.nguong) || 0)}${QT_CO_SO[q.coSo]?.donVi === '%' ? '%' : ''}`;
+  if (q.cachTinh === 'bac_thang' && q.luyTien) { const ds = [...(q.bac || [])].sort((a, b) => a.den - b.den), dv = QT_CO_SO[q.coSo]?.donVi || '';
+    return `Lũy tiến theo ${cs}${nh}${tr}${q.batDauTu ? `, chỉ tính khi vượt ${fmt(q.batDauTu)}${dv}` : ''}: `
+      + ds.map((b, i) => { const tu = i ? fmt(ds[i - 1].den) : '0', cuoi = i === ds.length - 1;
+        return `phần ${cuoi ? `từ ${tu}${dv} trở lên` : `${tu}–${fmt(b.den)}${dv}`} → ${b.donVi === '%' ? b.giaTri + '%' : fmt(b.giaTri) + 'đ'}`; }).join('; ')
+      + (ds.some(b => b.donVi === '%') ? ` (của ${QT_CO_SO[qtCoSoNhan(q)]?.ten || ''})` : ''); }
   if (q.cachTinh === 'bac_thang') return `Bậc thang theo ${cs}${nh}${tr}${q.batDauTu ? `, khi vượt ${fmt(q.batDauTu)}` : ''}: `
     + [...(q.bac || [])].sort((a, b) => a.den - b.den).map(b => `≤ ${fmt(b.den)} → ${b.donVi === '%' ? b.giaTri + '% ' + (QT_CO_SO[qtCoSoNhan(q)]?.ten || '') : fmt(b.giaTri) + 'đ'}`).join('; ');
   return '';
@@ -30224,6 +30245,10 @@ function qtVeForm(moi) {
     <div class="field"><label>Số tiền (đ)</label>${tien('qtf-gt', q.giaTri)}</div>`;
   else if (q.cachTinh === 'bac_thang') cach = `
     <div class="field"><label>Chỉ tính khi ${escHtml(cs.ten || '')} vượt (để 0 nếu tính từ đầu)</label>${so('qtf-batdau', q.batDauTu)}</div>
+    <div class="field"><label>Kiểu bậc</label><div style="display:flex;gap:6px">${chip(!q.luyTien, 'Cả số theo 1 bậc', "qtDat('luyTien',false)")}${chip(!!q.luyTien, 'Lũy tiến từng phần', "qtDat('luyTien',true)")}</div>
+      <div style="font-size:11.5px;color:var(--text2);margin-top:4px">${q.luyTien
+        ? 'Mỗi bậc chỉ nhân trên phần nằm trong bậc đó, bậc đầu tính từ 0, bậc cuối gồm cả phần vượt quá. VD bậc đến 100 → 2%, đến 130 → 5%: hỏng 120% mốc 10tr = 2% × 10tr + 5% × 2tr = 300.000đ.'
+        : 'Rơi vào bậc nào thì lấy mức của bậc đó cho toàn bộ số. VD hỏng 120% mốc 10tr, bậc đến 130 → 5%: trừ 5% × 12tr = 600.000đ.'}</div></div>
     <div style="font-size:12px;font-weight:600;color:var(--text2);margin-bottom:4px">CÁC BẬC (theo ${escHtml(cs.ten || '')}, đơn vị ${escHtml(cs.donVi || '')})</div>
     <div id="qtf-bac">${(q.bac || []).map((b, i) => `<div style="display:flex;gap:6px;align-items:center;margin-bottom:6px">
       <span style="font-size:12px;white-space:nowrap">Đến</span><input class="qtf-bden" type="text" inputmode="decimal" value="${b.den || ''}" placeholder="mức" style="flex:1;min-width:0;text-align:right">
@@ -32333,7 +32358,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v862</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v863</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -32391,7 +32416,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v862</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v863</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -32441,7 +32466,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v862</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v863</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -32458,7 +32483,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v862</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v863</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
