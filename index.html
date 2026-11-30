@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 861;
+  const APP_VERSION = 862;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -26327,7 +26327,7 @@ function kkVeChiTiet() {
       </div>
       ${g ? `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;font-size:12px;margin-top:5px;color:var(--text2)">
         <span>Đếm được <b style="color:var(--text);font-size:13px">${d.thucTe ?? '—'}</b></span>
-        ${kkAnhCua(p, s.id) ? `<button onclick="kkAnhXem('${id}')" style="border:none;background:#DBEAFE;color:#1D4ED8;border-radius:10px;padding:3px 9px;font-size:12px;font-weight:600;cursor:pointer">📷 Xem ảnh đếm</button>` : ''}
+        ${kkAnhCua(p, s.id) ? `<button onclick="kkAnhXem('${id}')" style="border:none;background:#DBEAFE;color:#1D4ED8;border-radius:10px;padding:3px 9px;font-size:12px;font-weight:600;cursor:pointer">📷 Xem ảnh đếm${kkDsAnh(kkAnhCua(p, s.id)).length > 1 ? ` (${kkDsAnh(kkAnhCua(p, s.id)).length} ảnh)` : ''}</button>${choSua && kkDsAnh(kkAnhCua(p, s.id)).length < KK_TOI_DA_ANH ? `<button onclick="kkAnhThem('${id}')" title="Còn cá ở chỗ khác (vd hồ mẫu): chụp thêm, cộng dồn vào số đã đếm" style="border:none;background:#E0E7FF;color:#3730A3;border-radius:10px;padding:3px 9px;font-size:12px;font-weight:600;cursor:pointer">＋📷 Thêm ảnh chỗ khác</button>` : ''}` : ''}
         ${d.lech ? `<b style="color:${d.lech > 0 ? '#15803D' : '#B91C1C'}">Lệch ${d.lech > 0 ? '+' : ''}${d.lech}</b>` : '<b style="color:#15803D">Khớp</b>'}
         ${g.tam ? '<span>· đang lưu...</span>' : g.nguoi ? `<span style="color:#1D4ED8">👤 ${escHtml(g.nguoi)} · ${kkNgay(g.luc)}</span>` : ''}
         ${choSua ? `<button onclick="kkBoDem('${id}')" style="margin-left:auto;border:none;background:none;color:var(--text2);font-size:12px;cursor:pointer;text-decoration:underline">Bỏ đếm</button>` : ''}
@@ -26508,8 +26508,13 @@ function kkChamTrung(c, w, h) {
   cap.forEach(([i, j, d]) => { if (d < nguong) { kq.add(i); kq.add(j); } });
   return kq;
 }
-window.kkAnhChup = function(id) {
+// Một mã có thể đếm bằng NHIỀU ảnh (vd phần lớn ở kho + vài con thả ở hồ mẫu): mỗi ảnh chấm riêng, số đếm = tổng chấm mọi ảnh.
+// phien = { ds: [{ f?, blob?, url, w, h, c, ghi }] } — các ảnh đã chấm xong trong lượt đếm này (ảnh đã lưu trước đó có f, chưa có blob).
+const KK_TOI_DA_ANH = 10;
+function kkDsAnh(a) { return !a ? [] : Array.isArray(a.ds) && a.ds.length ? a.ds : [a]; }
+window.kkAnhChup = function(id, phien, truocKhiMo) {
   const s = (kkPhieu?.dsSku || []).find(x => x.id === id); if (!s) return;
+  phien = phien || { ds: [] };
   const o = document.createElement('input'); o.type = 'file'; o.accept = 'image/*'; o.setAttribute('capture', 'environment');
   o.onchange = async () => {
     const f = o.files?.[0]; if (!f) return;
@@ -26530,16 +26535,31 @@ window.kkAnhChup = function(id) {
       const blob = await new Promise(ok => cv.toBlob(ok, 'image/jpeg', 0.9));
       const xem = URL.createObjectURL(blob);
       const anh = await new Promise((ok, loi) => { const i = new Image(); i.onload = () => ok(i); i.onerror = loi; i.src = xem; });
-      kkMoKhungDem({ anh, w, h, cham: [], sua: true, tieuDe: `${s.ten} · ${s.sku}`,
-        onXong: async (c, nut) => {
-          nut.disabled = true; nut.textContent = 'Đang tải ảnh lên...';
+      truocKhiMo?.();   // ảnh mới mở được rồi mới cất ảnh trước vào lượt đếm (hủy camera thì ảnh trước vẫn còn nguyên để chấm tiếp)
+      const thu = phien.ds.length + 1, cong = phien.ds.reduce((a, x) => a + x.c.length / 2, 0);
+      kkMoKhungDem({ anh, w, h, cham: [], sua: true, tieuDe: `${s.ten} · ${s.sku}${thu > 1 ? ` · ảnh ${thu}` : ''}`,
+        cong,
+        onThem: thu < KK_TOI_DA_ANH ? (layCham, dongKhung) => {
+          kkAnhChup(id, phien, () => { const [c, ghi] = layCham(); phien.ds.push({ blob, url: xem, w, h, c, ghi }); dongKhung(); });
+        } : null,
+        onHuy: phien.ds.some(x => x.blob) ? () => hoiXacNhan(`Bỏ cả ${phien.ds.filter(x => x.blob).length + 1} ảnh vừa chụp của mã này? (chưa lưu)`, { nutDongY: 'Bỏ hết' }) : null,
+        onXong: async (c, nut, ghi) => {
+          nut.disabled = true;
+          const tat = [...phien.ds, { blob, url: xem, w, h, c, ghi }];
           try {
-            const up = await uploadAnhSanPham(blob, 'kk ' + s.sku);
-            const n = c.length / 2;
-            kkAnhTam[id] = { f: up.fileId, w, h, c, url: xem };
-            kkAnhDoi[id] = { f: up.fileId, w, h, c };
+            const ds = [];
+            for (let i = 0; i < tat.length; i++) {
+              const x = tat[i];
+              let fId = x.f;
+              if (!fId) { nut.textContent = `Đang tải ảnh ${i + 1}/${tat.length}...`; fId = (await uploadAnhSanPham(x.blob, 'kk ' + s.sku + (tat.length > 1 ? ` (${i + 1})` : ''))).fileId; x.f = fId; delete x.blob; }
+              ds.push({ f: fId, w: x.w, h: x.h, c: x.c, ghi: String(x.ghi || '').slice(0, 40), url: x.url });
+            }
+            const n = ds.reduce((a, x) => a + x.c.length / 2, 0);
+            const goc = ds.map(({ url, ...x }) => x);
+            kkAnhTam[id] = ds.length > 1 ? { ...ds[0], ds } : ds[0];
+            kkAnhDoi[id] = goc.length > 1 ? { ...goc[0], ds: goc } : goc[0];
             kkDat(id, n);
-            showToast(`Đã lưu ${n} con kèm ảnh`);
+            showToast(ds.length > 1 ? `Đã lưu ${n} con kèm ${ds.length} ảnh` : `Đã lưu ${n} con kèm ảnh`);
             return true;
           } catch(e) { showToast('Tải ảnh lỗi: ' + e.message, true); nut.disabled = false; nut.textContent = 'Lưu số đếm'; return false; }
         } });
@@ -26547,20 +26567,33 @@ window.kkAnhChup = function(id) {
   };
   o.click();
 };
-window.kkAnhXem = async function(id) {
-  const a = kkAnhCua(kkPhieu, id); if (!a) return;
+// Mã đã đếm bằng ảnh: chụp thêm ảnh chỗ khác (hồ mẫu...) cộng dồn vào số đã đếm, các ảnh cũ giữ nguyên
+window.kkAnhThem = function(id) {
+  const ds = kkDsAnh(kkAnhCua(kkPhieu, id));
+  if (!ds.length) { kkAnhChup(id); return; }
+  if (ds.length >= KK_TOI_DA_ANH) { showToast(`Mỗi mã tối đa ${KK_TOI_DA_ANH} ảnh`, true); return; }
+  kkAnhChup(id, { ds: ds.map(x => ({ f: x.f, url: x.url, w: x.w, h: x.h, c: (x.c || []).slice(), ghi: x.ghi || '' })) });
+};
+window.kkAnhXem = async function(id, thu) {
+  const ds = kkDsAnh(kkAnhCua(kkPhieu, id)); if (!ds.length) return;
+  const i = Math.min(ds.length - 1, Math.max(0, Number(thu) || 0)), a = ds[i];
   const s = (kkPhieu?.dsSku || []).find(x => x.id === id) || {};
+  const nguoi = kkAnhCua(kkPhieu, id)?.nguoi;
   showToast('Đang tải ảnh gốc...');
   const src = a.url || `https://drive.google.com/thumbnail?id=${a.f}&sz=w${Math.max(a.w, a.h) || 4000}`;
   try {
-    const anh = await new Promise((ok, loi) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => loi(new Error('Không tải được ảnh')); i.src = src; });
-    const ten = a.nguoi ? ` · chấm bởi ${a.nguoi}` : '';
-    kkMoKhungDem({ anh, w: a.w || anh.naturalWidth, h: a.h || anh.naturalHeight, cham: (a.c || []).slice(), sua: false, tieuDe: `${s.ten || ''} · ${s.sku || id}${ten}` });
+    const anh = await new Promise((ok, loi) => { const im = new Image(); im.onload = () => ok(im); im.onerror = () => loi(new Error('Không tải được ảnh')); im.src = src; });
+    const tong = ds.reduce((t, x) => t + (x.c || []).length / 2, 0);
+    const ten = nguoi ? ` · chấm bởi ${nguoi}` : '';
+    kkMoKhungDem({ anh, w: a.w || anh.naturalWidth, h: a.h || anh.naturalHeight, cham: (a.c || []).slice(), sua: false, ghi: a.ghi || '',
+      tieuDe: `${s.ten || ''} · ${s.sku || id}${ds.length > 1 ? ` · ảnh ${i + 1}/${ds.length} · tổng ${tong} con` : ''}${ten}`,
+      chuyen: ds.length > 1 ? { truoc: i > 0 ? () => kkAnhXem(id, i - 1) : null, sau: i < ds.length - 1 ? () => kkAnhXem(id, i + 1) : null } : null });
   } catch(e) { showToast(e.message, true); }
 };
+
 // Khung chấm / xem: chụm 2 ngón phóng to, kéo 1 ngón để di chuyển, chạm nhanh = thêm chấm (chạm vào chấm = xóa),
 // giữ ngón ~0,35s = kính lúp (chấm đặt ở tâm kính, phía trên ngón tay) cho cá nhỏ.
-function kkMoKhungDem({ anh, w, h, cham, sua, tieuDe, onXong }) {
+function kkMoKhungDem({ anh, w, h, cham, sua, tieuDe, onXong, cong = 0, ghi = '', onThem = null, onHuy = null, chuyen = null }) {
   document.getElementById('kk-khung-dem')?.remove();
   const m = document.createElement('div'); m.id = 'kk-khung-dem';
   m.style.cssText = 'position:fixed;inset:0;z-index:2000;background:#0B0F14;display:flex;flex-direction:column;touch-action:none;user-select:none;-webkit-user-select:none';
@@ -26568,6 +26601,8 @@ function kkMoKhungDem({ anh, w, h, cham, sua, tieuDe, onXong }) {
     <div style="display:flex;align-items:center;gap:8px;padding:8px 10px;color:#fff;background:#111827;flex-wrap:wrap">
       <div style="flex:1;min-width:0;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escHtml(tieuDe || '')}</div>
       <div id="kkd-so" style="font-size:22px;font-weight:800;color:#4ADE80;min-width:70px;text-align:right">🐟 0</div>
+      ${sua ? `<input id="kkd-ghi" maxlength="40" value="${escHtml(ghi)}" placeholder="Chỗ chụp (vd Kho, Hồ mẫu 1) — không bắt buộc" style="flex:1 1 100%;min-width:0;padding:6px 9px;border-radius:7px;border:1px solid #4B5563;background:#1F2937;color:#fff;font-size:13px">`
+        : ghi ? `<div style="flex:1 1 100%;font-size:12.5px;color:#FDE047">📍 ${escHtml(ghi)}</div>` : ''}
     </div>
     <div style="flex:1;position:relative;overflow:hidden"><canvas id="kkd-cv" style="position:absolute;inset:0;width:100%;height:100%;touch-action:none"></canvas>
       <div id="kkd-canh" style="position:absolute;left:8px;right:8px;top:8px;display:none;background:#7F1D1D;color:#fff;font-size:12.5px;border-radius:8px;padding:6px 9px"></div></div>
@@ -26578,7 +26613,9 @@ function kkMoKhungDem({ anh, w, h, cham, sua, tieuDe, onXong }) {
       <button id="kkd-nho" class="btn-xs" style="background:#374151;color:#fff;border-color:#4B5563">●−</button>
       <button id="kkd-to" class="btn-xs" style="background:#374151;color:#fff;border-color:#4B5563">●+</button>
       <div style="flex:1"></div>
+      ${chuyen ? `<button id="kkd-truoc" class="btn-xs" ${chuyen.truoc ? '' : 'disabled'} style="background:#374151;color:#fff;border-color:#4B5563${chuyen.truoc ? '' : ';opacity:.4'}">◀ Ảnh trước</button><button id="kkd-sau" class="btn-xs" ${chuyen.sau ? '' : 'disabled'} style="background:#374151;color:#fff;border-color:#4B5563${chuyen.sau ? '' : ';opacity:.4'}">Ảnh sau ▶</button>` : ''}
       <button id="kkd-dong" class="btn-xs" style="background:#374151;color:#fff;border-color:#4B5563">${sua ? 'Hủy' : 'Đóng'}</button>
+      ${sua && onThem ? '<button id="kkd-them" class="btn-xs" title="Còn cá ở chỗ khác (vd hồ mẫu): chụp thêm ảnh, số đếm cộng dồn" style="background:#1D4ED8;color:#fff;border-color:#1D4ED8;font-weight:700">＋📷 Ảnh khác</button>' : ''}
       ${sua ? '<button id="kkd-xong" class="btn-g" style="width:auto!important;margin:0;padding:8px 16px;background:#16A34A">Lưu số đếm</button>' : ''}
     </div>`;
   document.body.appendChild(m);
@@ -26599,7 +26636,7 @@ function kkMoKhungDem({ anh, w, h, cham, sua, tieuDe, onXong }) {
     ty = bh <= r.height ? (r.height - bh) / 2 : Math.min(0, Math.max(r.height - bh, ty));
   };
   const kichThuoc = () => { const r = cv.getBoundingClientRect(); cv.width = Math.round(r.width * dpr()); cv.height = Math.round(r.height * dpr()); };
-  const capNhatSo = () => { m.querySelector('#kkd-so').textContent = '🐟 ' + (cham.length / 2); };
+  const capNhatSo = () => { const n = cham.length / 2; m.querySelector('#kkd-so').innerHTML = cong ? `🐟 ${cong + n} <span style="font-size:12px;font-weight:600;color:#D1D5DB">(ảnh này ${n})</span>` : '🐟 ' + n; };
   const ve = () => {
     const r = dpr(); cx.setTransform(r, 0, 0, r, 0, 0);
     cx.fillStyle = '#0B0F14'; cx.fillRect(0, 0, cv.width, cv.height);
@@ -26679,12 +26716,23 @@ function kkMoKhungDem({ anh, w, h, cham, sua, tieuDe, onXong }) {
   const doiCo = (d) => { kkCoCham = Math.min(30, Math.max(4, kkCoCham + d)); try { localStorage.setItem('kk_co_cham', String(kkCoCham)); } catch(e) {} ve(); };
   m.querySelector('#kkd-nho').addEventListener('click', () => doiCo(-2));
   m.querySelector('#kkd-to').addEventListener('click', () => doiCo(2));
-  m.querySelector('#kkd-dong').addEventListener('click', async () => { if (sua && cham.length && !await hoiXacNhan('Bỏ các chấm vừa đếm?', { nutDongY: 'Bỏ' })) return; dong(); });
+  m.querySelector('#kkd-dong').addEventListener('click', async () => {
+    if (sua && onHuy) { if (!await onHuy()) return; }
+    else if (sua && cham.length && !await hoiXacNhan('Bỏ các chấm vừa đếm?', { nutDongY: 'Bỏ' })) return;
+    dong(); });
+  const ghiNay = () => String(m.querySelector('#kkd-ghi')?.value || '').trim();
+  m.querySelector('#kkd-them')?.addEventListener('click', () => {
+    if (!cham.length) { showToast('Chấm xong ảnh này rồi mới chụp ảnh khác', true); return; }
+    onThem(() => [cham.slice(), ghiNay()], dong);   // mở camera ngay trong lúc bấm (điện thoại chặn mở camera nếu chờ hỏi)
+  });
+  m.querySelector('#kkd-truoc')?.addEventListener('click', () => { dong(); chuyen.truoc(); });
+  m.querySelector('#kkd-sau')?.addEventListener('click', () => { dong(); chuyen.sau(); });
   m.querySelector('#kkd-xong')?.addEventListener('click', async (e) => {
     const n = cham.length / 2;
     if (trung.size && !await hoiXacNhan(`Có ${trung.size} chấm đỏ nằm quá sát nhau (có thể chấm trùng).\n\nVẫn lưu ${n} con?`, { nutDongY: 'Vẫn lưu' })) return;
-    if (!n && !await hoiXacNhan('Chưa chấm con nào — lưu số đếm = 0?', { nutDongY: 'Lưu 0' })) return;
-    if (await onXong(cham.slice(), e.currentTarget)) dong();
+    if (!n && !cong && !await hoiXacNhan('Chưa chấm con nào — lưu số đếm = 0?', { nutDongY: 'Lưu 0' })) return;
+    if (!n && cong && !await hoiXacNhan(`Ảnh này chưa chấm con nào.\n\nVẫn lưu tổng ${cong} con (các ảnh trước)?`, { nutDongY: 'Vẫn lưu' })) return;
+    if (await onXong(cham.slice(), e.currentTarget, ghiNay())) dong();
   });
 }
 
@@ -32285,7 +32333,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v861</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v862</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -32343,7 +32391,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v861</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v862</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -32393,7 +32441,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v861</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v862</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -32410,7 +32458,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v861</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v862</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
