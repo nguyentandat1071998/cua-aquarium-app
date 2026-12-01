@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 865;
+  const APP_VERSION = 866;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -8842,7 +8842,15 @@ function nhChuanPhieu(r) {
     tongGia: Number(r.tongTien) || items.reduce((s, i) => s + i.tong, 0),
     nguoiTao: { uid: r.nguoiTaoUid || r.nguoiTao || '', ten: r.nguoiTao || '' },
     createdAt: { toDate: () => new Date(ms), toMillis: () => ms },
-    deleted: !!r.deleted, _goc: r
+    deleted: !!r.deleted, _goc: r,
+    // Lịch sử sửa phiếu đã lưu (máy chủ ghi lichSuSua) -> dạng chung của "Lịch sử sửa phiếu"
+    versions: (Array.isArray(r.lichSuSua) ? r.lichSuSua : []).map(l => {
+      const truoc = new Map((l.truoc || []).map(d => [d.sku, d])), sau = new Map((l.sau || []).map(d => [d.sku, d])), diff = [];
+      for (const [k, d] of sau) { const c = truoc.get(k); if (!c) diff.push({ loai: 'them', ten: d.ten || k, sl: `${d.soLuong} × ${fmt(d.donGia)}đ` });
+        else if (c.soLuong !== d.soLuong || c.donGia !== d.donGia) diff.push({ loai: 'doi', ten: d.ten || k, tu: `${c.soLuong} × ${fmt(c.donGia)}đ`, den: `${d.soLuong} × ${fmt(d.donGia)}đ` }); }
+      for (const [k, c] of truoc) if (!sau.has(k)) diff.push({ loai: 'xoa', ten: c.ten || k, sl: c.soLuong });
+      return { editedAt: l.luc, editedBy: { ten: l.nguoi || '' }, diff, lyDo: l.lyDo || '', kv: l.kvMoi ? `KiotViet ${l.kvCu || '?'} → ${l.kvMoi}` : '' };
+    })
   };
 }
 async function nhTaiDs(L) {
@@ -8882,6 +8890,108 @@ function nhDuocHuy(p) {
   if (p.trangThai === 'tam') return coKho && (nhCoDuyet() || (p._goc?.nguoiTaoUid && p._goc.nguoiTaoUid === currentUser?.uid));
   return coKho && nhCoDuyet() && !p._goc?.donDatHang;
 }
+// ===== SỬA PHIẾU NHẬP ĐÃ LƯU =====
+// Hàng về trước, bill NCC tới sau: sửa số lượng / đơn giá / thêm / bỏ mã. Máy chủ làm trọn: KiotViet tạo phiếu nhập mới
+// đúng số liệu rồi hủy phiếu cũ (giá vốn bên đó tự tính lại), app chỉ cộng / trừ phần chênh vào tồn, ghi thẻ kho
+// "Sửa phiếu nhập", tính lại giá vốn theo giá mới và lưu lịch sử sửa. Phiếu gắn đơn đặt hàng / đã thanh toán NCC thì chưa sửa ở đây.
+let nhs = null;
+function nhDuocSua(p) {
+  if (!p || p.deleted || p.trangThai !== 'da_luu' || p._goc?.donDatHang) return false;
+  if (currentUserData?.role === 'admin') return true;
+  return nhCoDuyet() && dsKhoNhapDuocPhep().includes(p.kho);
+}
+window.nhMoSuaDaLuu = function(id) {
+  const p = plTimPhieu('nhaphang', id);
+  if (!nhDuocSua(p)) { showToast('Bạn không sửa được phiếu này', true); return; }
+  const m = document.getElementById('pl-ct-modal'); if (m) m.style.display = 'none';
+  nhs = { p, dong: (p.items || []).map(i => ({ sku: i.sku, id: i.skuId || allSKUs.find(s => s.sku === i.sku)?.id || '', ten: i.ten, sl: Number(i.sl) || 0, gia: Number(i.gia) || 0, slCu: Number(i.sl) || 0, giaCu: Number(i.gia) || 0, cu: true })) };
+  ddbMoKhung('nhs-modal', `Sửa phiếu nhập ${escHtml(p.maPhieu || '')}`, `${KHO_NHAP[p.kho]?.ten || ''} · ${escHtml(p.nguoiTao?.ten || '')}`,
+    `<div style="font-size:12px;color:var(--text2);margin-bottom:8px">Sửa đúng theo bill nhà cung cấp. Lưu xong: tồn kho chỉ cộng / trừ <b>phần chênh</b>, giá vốn tính lại theo giá mới, bên KiotViet thay bằng phiếu nhập mới đúng số liệu.</div>
+     <div id="nhs-than"></div>
+     <div class="field sku-wrap" style="margin-top:8px"><input type="text" id="nhs-tim" placeholder="+ Thêm mã nhập thiếu (tìm tên / mã)..." autocomplete="off"><div class="sku-drop" id="nhs-drop"></div></div>
+     <div id="nhs-tong" style="margin-top:8px"></div>`,
+    `<button class="btn-outline" style="flex:1" onclick="document.getElementById('nhs-modal').style.display='none'">Hủy</button>
+     <button class="btn-g" id="nhs-luu" style="flex:1;margin:0" onclick="nhsLuu(this)">Lưu sửa phiếu</button>`);
+  ddbCanhGiua('nhs-modal');
+  makeSKUSearch('nhs-tim', 'nhs-drop', null, false, s => !s.laCombo && !s.deleted);
+  nhsVe();
+};
+function nhsVe() {
+  const el = document.getElementById('nhs-than'); if (!el || !nhs) return;
+  el.innerHTML = nhs.dong.map((d, i) => {
+    const doiSl = d.sl !== d.slCu, doiGia = d.gia !== d.giaCu, moi = !d.cu;
+    return `<div style="border:1px solid ${moi ? '#86EFAC' : doiSl || doiGia ? '#FCD34D' : 'var(--border)'};background:${moi ? '#F0FDF4' : doiSl || doiGia ? '#FFFBEB' : 'var(--surface)'};border-radius:8px;padding:7px 9px;margin-bottom:6px">
+      <div style="display:flex;gap:6px;align-items:flex-start">
+        <div style="flex:1;min-width:0"><div style="font-size:13px;font-weight:600">${escHtml(d.ten)}</div><div style="font-size:11px;color:var(--text2)">${escHtml(d.sku)}${moi ? ' · <b style="color:#15803D">mã thêm mới</b>' : ''}</div></div>
+        <button class="btn-xs" onclick="nhsXoa(${i})" title="Bỏ mã này khỏi phiếu">✕</button>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;margin-top:5px;flex-wrap:wrap">
+        <label style="font-size:12px;color:var(--text2)">SL</label>
+        <input type="text" inputmode="decimal" value="${d.sl}" onchange="nhsDat(${i},'sl',this.value)" style="width:70px;text-align:right;padding:6px;font-weight:700">
+        <label style="font-size:12px;color:var(--text2)">Giá</label>
+        <input type="text" inputmode="numeric" value="${d.gia ? Number(d.gia).toLocaleString('vi-VN') : ''}" oninput="dinhDangTien(this)" onchange="nhsDat(${i},'gia',this.value)" style="width:105px;text-align:right;padding:6px;font-weight:700">
+        <span style="margin-left:auto;font-size:13px;font-weight:700">${fmt(Math.round(d.sl * d.gia))}đ</span>
+      </div>
+      ${!moi && (doiSl || doiGia) ? `<div style="font-size:11.5px;color:#92400E;margin-top:3px">Cũ: ${d.slCu} × ${fmt(d.giaCu)}đ${doiSl ? ` · SL ${d.sl - d.slCu > 0 ? '+' : ''}${Math.round((d.sl - d.slCu) * 1000) / 1000}` : ''}${doiGia ? ' · đổi giá' : ''}</div>` : ''}
+    </div>`;
+  }).join('') + (nhs.boDi?.length ? `<div style="font-size:12px;color:#B91C1C;margin:4px 0">Bỏ khỏi phiếu: ${nhs.boDi.map(d => `${escHtml(d.ten)} (−${d.slCu})`).join(', ')} <button class="btn-xs" onclick="nhsHoanBo()">Hoàn tác</button></div>` : '');
+  const tongMoi = nhs.dong.reduce((t, d) => t + d.sl * d.gia, 0), tongCu = Number(nhs.p.tongGia) || 0;
+  const t = document.getElementById('nhs-tong');
+  if (t) t.innerHTML = `<div style="display:flex;justify-content:space-between;font-weight:700;font-size:15px"><span>Tổng mới</span><span>${fmt(Math.round(tongMoi))}đ</span></div>
+    <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--text2)"><span>Tổng cũ ${fmt(tongCu)}đ</span><span style="color:${tongMoi - tongCu > 0 ? '#B91C1C' : '#15803D'}">${tongMoi - tongCu ? (tongMoi - tongCu > 0 ? '+' : '') + fmt(Math.round(tongMoi - tongCu)) + 'đ' : 'không đổi'}</span></div>`;
+}
+window.nhsDat = function(i, k, v) {
+  const d = nhs?.dong[i]; if (!d) return;
+  if (k === 'sl') d.sl = Math.max(0, slLe(v)); else d.gia = Number(String(v || '').replace(/[^\d]/g, '')) || 0;
+  nhsVe();
+};
+window.nhsXoa = function(i) {
+  const d = nhs?.dong[i]; if (!d) return;
+  nhs.dong.splice(i, 1);
+  if (d.cu) (nhs.boDi = nhs.boDi || []).push(d);
+  nhsVe();
+};
+window.nhsHoanBo = function() { if (!nhs?.boDi?.length) return; nhs.dong.push(...nhs.boDi); nhs.boDi = []; nhsVe(); };
+window.nhsThem = function(sku) {
+  if (!nhs) return;
+  const s = allSKUs.find(x => x.sku === sku); if (!s || s.laCombo) { showToast('Mã không hợp lệ (combo tự tính tồn)', true); return; }
+  if (nhs.dong.some(d => d.sku === sku)) { showToast('Mã đã có trong phiếu — sửa số lượng ở dòng đó', true); return; }
+  const bo = (nhs.boDi || []).findIndex(d => d.sku === sku);
+  if (bo >= 0) { nhs.dong.push(nhs.boDi.splice(bo, 1)[0]); nhsVe(); return; }
+  nhs.dong.push({ sku, id: s.id, ten: s.ten || sku, sl: 1, gia: nhGiaVonCua(s), slCu: 0, giaCu: 0, cu: false });
+  nhsVe();
+};
+window.nhsLuu = async function(nut) {
+  if (!nhs) return;
+  const p = nhs.p, ds = nhs.dong;
+  if (!ds.length) { showToast('Phiếu phải còn ít nhất 1 mã — muốn bỏ hết thì dùng Hủy phiếu', true); return; }
+  const thieu = ds.filter(d => !(d.sl > 0) || !(d.gia > 0));
+  if (thieu.length) { showToast('Nhập số lượng và giá cho: ' + thieu.map(d => d.ten).join(', '), true); return; }
+  const thayDoi = [
+    ...ds.filter(d => !d.cu).map(d => `+ Thêm ${d.ten}: ${d.sl} × ${fmt(d.gia)}đ`),
+    ...ds.filter(d => d.cu && (d.sl !== d.slCu || d.gia !== d.giaCu)).map(d => `· ${d.ten}: ${d.slCu} × ${fmt(d.giaCu)}đ → ${d.sl} × ${fmt(d.gia)}đ`),
+    ...(nhs.boDi || []).map(d => `− Bỏ ${d.ten} (${d.slCu})`)];
+  if (!thayDoi.length) { showToast('Chưa thay đổi gì'); return; }
+  const tongMoi = ds.reduce((t, d) => t + d.sl * d.gia, 0);
+  const lyDo = await hoiNhap(`Sửa phiếu nhập ${p.maPhieu}?\n\n${thayDoi.slice(0, 15).join('\n')}${thayDoi.length > 15 ? `\n… và ${thayDoi.length - 15} dòng khác` : ''}\n\nTổng: ${fmt(Number(p.tongGia) || 0)}đ → ${fmt(Math.round(tongMoi))}đ\nTồn ${KHO_NHAP[p.kho]?.ten || ''} chỉ cộng / trừ phần chênh số lượng.\n\nLý do sửa (vd: theo bill NCC):`, '');
+  if (lyDo === null || lyDo === undefined || lyDo === false) return;
+  if (!String(lyDo).trim()) { showToast('Nhập lý do sửa', true); return; }
+  nut.disabled = true; nut.textContent = 'Đang lưu...';
+  popupDangChay('Đang sửa phiếu nhập', p.maPhieu);
+  try {
+    const kq = await goiWorkerAdmin('sua-phieu-nhap', { id: p.id, lyDo: String(lyDo).trim(), tenNguoi: currentUserData?.ten || currentUser?.email || '',
+      dong: ds.map(d => ({ id: d.id, sku: d.sku, ten: d.ten, soLuong: d.sl, donGia: d.gia })),
+      idCu: [...ds, ...(nhs.boDi || [])].filter(d => d.cu).map(d => ({ sku: d.sku, id: d.id })) });
+    if (!kq.success) throw new Error(kq.error || 'Lỗi');
+    document.getElementById('nhs-modal').style.display = 'none';
+    nhs = null;
+    showToast(kq.khongDoi ? 'Không có gì thay đổi' : `Đã sửa phiếu${kq.kvMoi ? ` · KiotViet: ${kq.kvMoi}` : ''} · tổng ${fmt(kq.tongTien)}đ`);
+    loadSKUs?.();
+    plTai('nhaphang');
+  } catch(e) { alert('Chưa sửa được phiếu:\n\n' + loiDeHieu(e.message)); nut.disabled = false; nut.textContent = 'Lưu sửa phiếu'; }
+  finally { const hm = document.getElementById('hoi-modal'); if (hm) hm.style.display = 'none'; }
+};
+
 let _nhDangHuy = false;
 window.nhHuyPhieu = async function(id) {
   if (_nhDangHuy) return;
@@ -22793,6 +22903,7 @@ window.selectSKU = function(inputId, dropdownId, giaId, id, ten, gia, sku) {
   }
   if (inputId === 'dh-tim') { input.value = ''; dhThemHang(sku); }
   if (inputId === 'dc-tim') { input.value = ''; dcThem(sku); }
+  if (inputId === 'nhs-tim') { input.value = ''; nhsThem(sku); }
   if (inputId === 'bh-tim') {
     input.value = '';
     bhThemHang(sku, ten);
@@ -27077,6 +27188,7 @@ window.plXem = function(mod, id) {
     : mod === 'nhaphang'
     ? (p.trangThai === 'tam' && dsKhoNhapDuocPhep().includes(p.kho)
       ? `<button class="btn-g" style="flex:1;margin:0;background:#2563EB" onclick="nhMoPhieu('${p.id}')">${nhCoDuyet() ? 'Mở phiếu · điền giá & lưu' : 'Mở phiếu để sửa'}</button>` : '')
+      + (nhDuocSua(p) ? `<button class="btn-outline" style="flex:1;margin:0" onclick="nhMoSuaDaLuu('${p.id}')">✎ Sửa phiếu</button>` : '')
       + (nhDuocHuy(p) ? `<button class="btn-r" style="${p.trangThai === 'tam' ? 'flex:0 0 auto;padding:12px 16px' : 'flex:1'};width:auto;min-width:0;margin:0" onclick="nhHuyPhieu('${p.id}')">Hủy phiếu</button>` : '')
     : suaDuoc ? (p.deleted
       ? (mod === 'xuat' ? `<button class="btn-g" style="flex:1;margin:0" onclick="document.getElementById('pl-ct-modal').style.display='none';restoreXuat('${p.id}')">Khôi phục phiếu</button>` : '')
@@ -27204,7 +27316,7 @@ function renderLichSuSuaPhieu(p) {
       <div class="ver-row" onclick="toggleVerDetail('${p.id}',${i})" style="cursor:pointer">
         Lần ${i+1} · ${escHtml(v.editedBy?.ten||'')} · ${t ? fmtDate(t) : ''}
       </div>
-      <div id="ver-detail-${p.id}-${i}" class="ver-detail" style="display:none">${diffHtml}</div>`;
+      <div id="ver-detail-${p.id}-${i}" class="ver-detail" style="display:none">${diffHtml}${v.lyDo || v.kv ? `<div class="ver-diff-row" style="color:var(--text2)">${v.lyDo ? 'Lý do: ' + escHtml(v.lyDo) : ''}${v.lyDo && v.kv ? ' · ' : ''}${escHtml(v.kv || '')}</div>` : ''}</div>`;
   }).join('');
   return `<div class="ver-toggle" onclick="toggleVer('${p.id}')">📝 Lịch sử sửa phiếu (${p.versions.length})</div>
     <div id="ver-${p.id}" style="display:none" class="ver-list">${rows}</div>`;
@@ -32424,7 +32536,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v865</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v866</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -32482,7 +32594,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v865</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v866</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -32532,7 +32644,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v865</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v866</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -32549,7 +32661,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v865</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v866</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
