@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 870;
+  const APP_VERSION = 871;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -16673,6 +16673,42 @@ window.dwDoTien = async function(id, nut) {
   nut.disabled = false; nut.textContent = 'Dò tiền';
 };
 // Form hàng hóa: bật / tắt hiện trên web (Admin). Mã cùng nhóm cùng loại thì hỏi áp cho cả nhóm.
+// Mô tả trên web thuysinhcua.com — lưu theo nhóm cùng loại (web_sp/{nhomCL}), mặc định lấy từ Shopee
+window.hhMoTaWeb = async function(id) {
+  const s = allSKUs.find(x => x.id === id); if (!s || currentUserData?.role !== 'admin') return;
+  const g = s.nhomCL || s.id, soMa = s.nhomCL ? allSKUs.filter(x => x.nhomCL === s.nhomCL && !x.deleted).length : 1;
+  let d = {};
+  try { const sn = await getDoc(doc(db, 'web_sp', g)); d = sn.exists() ? sn.data() : {}; } catch(e) { alert('Không tải được mô tả: ' + e.message); return; }
+  document.getElementById('mtw-nen')?.remove();
+  const nen = document.createElement('div'); nen.id = 'mtw-nen';
+  nen.style.cssText = 'position:fixed;inset:0;z-index:3000;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:10px';
+  const anh = Array.isArray(d.anh) ? d.anh : [];
+  nen.innerHTML = `<div style="background:var(--card,#fff);border-radius:12px;width:100%;max-width:640px;max-height:94vh;display:flex;flex-direction:column;overflow:hidden">
+    <div style="padding:10px 14px;border-bottom:1px solid var(--border);display:flex;gap:8px;align-items:center">
+      <b style="flex:1;font-size:15px">Mô tả trên web</b><button class="btn-xs" onclick="document.getElementById('mtw-nen').remove()">✕</button></div>
+    <div style="padding:10px 14px;overflow:auto;flex:1">
+      <div style="font-size:12.5px;color:var(--text2);margin-bottom:6px">${escHtml(s.tenChinh || s.ten || '')}${soMa > 1 ? ` · dùng chung cho <b>${soMa}</b> mã cùng loại` : ''}<br>
+        ${d.nguon === 'shopee' ? `Lấy từ Shopee: ${escHtml(d.tenShopee || '')}${d.suaTay ? ' · <b>đã sửa tay</b>' : ''}` : d.suaTay ? 'Đã sửa tay' : 'Chưa có mô tả — gõ vào ô bên dưới.'}</div>
+      ${anh.length ? `<div style="display:flex;gap:6px;overflow-x:auto;margin-bottom:8px">${anh.map(a => `<img src="https://down-vn.img.susercontent.com/file/${encodeURIComponent(a)}_tn" style="width:54px;height:54px;object-fit:cover;border-radius:6px;flex-shrink:0">`).join('')}</div>` : ''}
+      <textarea id="mtw-chu" rows="16" style="width:100%;box-sizing:border-box;font:inherit;font-size:14px;padding:8px;border:1px solid var(--border);border-radius:8px;resize:vertical">${escHtml(d.moTa || '')}</textarea>
+      <div style="font-size:12px;color:var(--text2);margin-top:4px">Xuống dòng giữ nguyên trên web. Lưu xong khoảng 5 phút web cập nhật.</div>
+    </div>
+    <div style="padding:10px 14px;border-top:1px solid var(--border);display:flex;gap:8px;justify-content:flex-end">
+      <button class="btn-xs" onclick="document.getElementById('mtw-nen').remove()">Đóng</button>
+      <button class="btn-g" style="margin:0;width:auto;padding:8px 16px" id="mtw-luu" onclick="hhLuuMoTaWeb('${escHtml(g)}')">Lưu mô tả</button></div></div>`;
+  nen.addEventListener('click', (e) => { if (e.target === nen) nen.remove(); });
+  document.body.appendChild(nen);
+};
+window.hhLuuMoTaWeb = async function(g) {
+  const o = document.getElementById('mtw-chu'), nut = document.getElementById('mtw-luu'); if (!o) return;
+  nut.disabled = true;
+  try {
+    await setDoc(doc(db, 'web_sp', g), { moTa: o.value.trim().slice(0, 10000), suaTay: true, suaLuc: serverTimestamp(),
+      suaBoi: { uid: currentUser.uid, ten: currentUserData?.ten || '' } }, { merge: true });
+    document.getElementById('mtw-nen')?.remove();
+    showToast('Đã lưu mô tả web');
+  } catch(e) { alert('Chưa lưu được: ' + e.message); nut.disabled = false; }
+};
 window.hhDoiWeb = async function(id, bat, o) {
   const s = allSKUs.find(x => x.id === id); if (!s) return;
   if (bat && !(Number(s.gia) > 0)) { showToast('Mã chưa có giá bán — không hiện lên web được', true); o.checked = false; return; }
@@ -19752,7 +19788,8 @@ async function moFormHangHoa(idSua, laComboMoi) {
           <span style="font-size:13.5px"><b>Bán trực tiếp</b><br><span style="font-size:12px;color:var(--text2)">Bỏ tick thì mã không hiện ở Bán hàng / Đặt cọc (VD combo chỉ để liên kết sàn)</span></span></label>
         ${s && laAdmin ? `<label style="display:flex;gap:10px;align-items:center;background:${s.webHien ? '#F0FDF4' : 'var(--bg)'};border:1px solid ${s.webHien ? '#86EFAC' : 'var(--border)'};border-radius:8px;padding:9px 10px;margin-bottom:10px;cursor:pointer">
           <input type="checkbox" ${s.webHien ? 'checked' : ''} onchange="hhDoiWeb('${id}', this.checked, this)" style="width:19px;height:19px">
-          <span style="font-size:13.5px"><b>Hiện trên web thuysinhcua.com</b><br><span style="font-size:12px;color:var(--text2)">Khách xem giá, còn / hết hàng (theo tồn Kho Online) và đặt hàng trên website. Lưu ngay khi tick.</span></span></label>` : ''}
+          <span style="font-size:13.5px"><b>Hiện trên web thuysinhcua.com</b><br><span style="font-size:12px;color:var(--text2)">Khách xem giá, còn / hết hàng (theo tồn Kho Online) và đặt hàng trên website. Lưu ngay khi tick.</span></span></label>
+          <button type="button" class="btn-xs" style="margin:-4px 0 10px" onclick="hhMoTaWeb('${id}')">📝 Mô tả & bộ ảnh trên web</button>` : ''}
         ${!laCombo ? `<label style="display:flex;gap:10px;align-items:center;background:${s?.ngungNhap ? '#FEF3C7' : 'var(--bg)'};border:1px solid ${s?.ngungNhap ? '#FCD34D' : 'var(--border)'};border-radius:8px;padding:9px 10px;margin-bottom:10px;cursor:pointer">
           <input type="checkbox" id="${I('ngungnhap')}" ${s?.ngungNhap ? 'checked' : ''} style="width:19px;height:19px">
           <span style="font-size:13.5px"><b>Ngừng nhập</b><br><span style="font-size:12px;color:var(--text2)">Bán nốt tồn còn lại, hết thì thôi — không báo sắp hết hàng</span></span></label>` : ''}
@@ -32931,7 +32968,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v870</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v871</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -32989,7 +33026,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v870</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v871</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -33039,7 +33076,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v870</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v871</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -33056,7 +33093,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v870</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v871</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
