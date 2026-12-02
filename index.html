@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 866;
+  const APP_VERSION = 867;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -273,7 +273,7 @@ import { initializeFirestore, persistentLocalCache, persistentSingleTabManager, 
 const NK_BO_QUA = new Set(['nhat_ky', 'dem_phieu', 'the_kho', 'lich_cong_khai', 'anh_phieu', 'anh_cham_cong', 'gio_tem', 'dang_nhap', 'gio_1688']);
 const NK_COL = {
   skus: ['Hàng hóa', 'Kho'], ton_san: ['Tồn Kho Online', 'Kho'], gia_von: ['Giá vốn', 'Kho'], nhom_hang: ['Nhóm hàng', 'Kho'],
-  phieu_chuyenkho: ['Phiếu chuyển kho', 'Kho'], phieu_huy: ['Phiếu xuất hủy', 'Kho'], phieu_nhap_san: ['Phiếu nhập kho', 'Kho'], moc_hang_hong: ['Mốc hàng hỏng', 'Kho'],
+  phieu_chuyenkho: ['Phiếu chuyển kho', 'Kho'], phieu_ck_tam: ['Phiếu chuyển kho tạm', 'Kho'], phieu_huy: ['Phiếu xuất hủy', 'Kho'], phieu_nhap_san: ['Phiếu nhập kho', 'Kho'], moc_hang_hong: ['Mốc hàng hỏng', 'Kho'],
   don_dat_hang: ['Đơn đặt hàng', 'Đặt hàng'], don_dat_hang_gia: ['Giá / thanh toán đơn đặt hàng', 'Đặt hàng'], nha_cung_cap: ['Nhà cung cấp', 'Đặt hàng'],
   so_quy: ['Phiếu thu / chi', 'Sổ quỹ'], ket_ca: ['Kết ca', 'Sổ quỹ'], phieu_dung_nb: ['Phiếu xuất dùng nội bộ', 'Kho'],
   don_ban_le: ['Đơn bán lẻ', 'Bán hàng'], phieu_tra_hang: ['Phiếu trả hàng', 'Bán hàng'], lenh_in: ['Lệnh in', 'Bán hàng'],
@@ -24167,6 +24167,7 @@ function makeQtyButtons(wrapperId, inputId, onchange) {
 
 // Thêm 1 món vào phiếu chuyển kho (chọn từ ô tìm hoặc quét mã). Đã có thì +1.
 window.ckThemHang = function(skuId) {
+  if (cktKhoa()) return;
   const sp = allSKUs.find(s => s.id === skuId);
   if (!sp) { showToast('Không tìm thấy hàng', true); return; }
   if (sp.laCombo) { showToast('Combo không chuyển kho trực tiếp — chuyển từng món', true); return; }
@@ -24180,13 +24181,15 @@ window.ckThemHang = function(skuId) {
   setTimeout(() => document.getElementById('ck-dong-' + idx)?.scrollIntoView({ block: 'nearest' }), 30);
 };
 
-window.removeNhapItem = function(i) { currentNhap.items.splice(i,1); renderNhapItems(); };
+window.removeNhapItem = function(i) { if (cktKhoa()) return; currentNhap.items.splice(i,1); renderNhapItems(); };
 window.adjNhapQty = function(i, d) {
+  if (cktKhoa()) return;
   currentNhap.items[i].sl = Math.max(1, r3(currentNhap.items[i].sl + d));
   currentNhap.items[i].tong = currentNhap.items[i].sl * currentNhap.items[i].gia;
   renderNhapItems();
 };
 window.setNhapQty = function(i, v) {
+  if (cktKhoa()) { renderNhapItems(); return; }
   currentNhap.items[i].sl = slLe(v) > 0 ? slLe(v) : 1;
   currentNhap.items[i].tong = currentNhap.items[i].sl * currentNhap.items[i].gia;
   renderNhapItems();
@@ -24207,6 +24210,7 @@ function renderNhapItems() {
   const cc = CHIEU_CHUYEN[ckChieu] || null;
   // Tồn kho đi: kho Online chỉ biết khi được xem kho Sàn
   const xemTonDi = cc && (cc.tu === 'cuahang' || tonSanUnsub);
+  const khoa = !!currentNhap.tuTam;   // chuyển theo phiếu tạm: không sửa hàng / số lượng
   el.innerHTML = currentNhap.items.map((d, i) => {
     const sku = allSKUs.find(s => s.id === d.skuId);
     const ton = xemTonDi && sku ? layTon(sku, cc.tu) : null;
@@ -24219,13 +24223,13 @@ function renderNhapItems() {
           <b style="font-size:14px">${escHtml(d.ten)}</b>
           <div style="font-size:11px;color:var(--text2)">${escHtml(d.sku)}${ton !== null ? ` · tồn ${cc.tu === 'san' ? 'Kho Online' : 'Cửa hàng'} <b style="color:${thieu ? 'var(--red)' : 'inherit'}">${ton}</b>` : ''}</div>
         </div>
-        <button class="btn-xs" style="background:transparent;color:var(--text2)" onclick="removeNhapItem(${i})">✕</button>
+        ${khoa ? '' : `<button class="btn-xs" style="background:transparent;color:var(--text2)" onclick="removeNhapItem(${i})">✕</button>`}
       </div>
       <div style="display:flex;gap:6px;align-items:center;margin-top:6px">
-        <button class="btn-xs" style="width:32px;padding:6px" onclick="adjNhapQty(${i},-1)">−</button>
+        ${khoa ? `<span style="font-size:12.5px;color:var(--text2)">Số lượng chuyển</span><b style="font-size:16px">${d.sl}</b>` : `<button class="btn-xs" style="width:32px;padding:6px" onclick="adjNhapQty(${i},-1)">−</button>
         <input type="text" inputmode="decimal" autocomplete="off" value="${d.sl}" onchange="setNhapQty(${i},this.value)"
           style="width:56px;padding:6px;text-align:center;font-size:15px;font-weight:600">
-        <button class="btn-xs" style="width:32px;padding:6px" onclick="adjNhapQty(${i},1)">+</button>
+        <button class="btn-xs" style="width:32px;padding:6px" onclick="adjNhapQty(${i},1)">+</button>`}
         <div style="flex:1"></div>
         ${thieu ? '<span style="font-size:11px;color:var(--red)">vượt tồn</span>' : ''}
       </div>
@@ -24356,6 +24360,7 @@ function chieuCuaPhieu(p) { return p?.chieu === 'ch_san' ? 'ch_san' : 'san_ch'; 
 function khoHuyCuaPhieu(p) { return p?.kho === 'san' ? 'san' : 'ch'; }
 function veChonKhoPhieu(mod) {
   const laChuyen = mod === 'nhap';
+  if (laChuyen) cktBatNghe();
   const el = document.getElementById(laChuyen ? 'nhap-chieu-wrap' : 'xuat-kho-wrap');
   if (!el) return;
   const ds = laChuyen ? dsChieuChuyenDuocPhep() : dsKhoHuyDuocPhep();
@@ -24388,10 +24393,143 @@ function veChonKhoPhieu(mod) {
       : `<b style="font-size:15px;color:${laChuyen ? 'var(--green)' : 'var(--red)'}">${ten(dang)}</b>`}`;
 }
 window.chonKhoPhieu = function(mod, k) {
+  if (mod === 'nhap' && currentNhap.tuTam) { cktKhoa(); return; }
   if (mod === 'nhap') { if (dsChieuChuyenDuocPhep().includes(k)) ckChieu = k; }
   else if (dsKhoHuyDuocPhep().includes(k)) xhKho = k;
   veChonKhoPhieu(mod);
 };
+
+// ===== PHIẾU CHUYỂN KHO TẠM =====
+// Admin soạn sẵn phiếu (chiều + hàng + số lượng + ghi chú) mà chưa chuyển. Nhân viên có quyền chuyển chiều đó thấy phiếu ở
+// đầu màn Chuyển kho, bấm "Chuyển" là nạp đúng hàng / số lượng (KHÓA, không sửa được), chụp ảnh rồi lưu như phiếu
+// chuyển kho thường (KiotViet + tồn app). Lưu xong phiếu tạm thành "Đã chuyển" kèm mã phiếu thật. Thiếu hàng thì không
+// lưu được — nhân viên báo quản lý sửa phiếu tạm (xóa phiếu tạm, tạo lại).
+let cktDs = [], cktUnsub = null, cktMo = true, cktLaAdmin = null;
+function cktAdmin() { return currentUserData?.role === 'admin'; }
+function cktBatNghe() {
+  const adm = cktAdmin();
+  if (!adm && !dsChieuChuyenDuocPhep().length) { veCktDs(); return; }
+  if (cktUnsub && cktLaAdmin === adm) { veCktDs(); return; }
+  if (cktUnsub) { cktUnsub(); cktUnsub = null; }
+  cktLaAdmin = adm;
+  // Admin: 40 phiếu tạm mới nhất (cả chờ lẫn đã chuyển). Nhân viên: chỉ phiếu đang chờ.
+  const q = adm ? query(collection(db, 'phieu_ck_tam'), orderBy('taoLuc', 'desc'), limit(40))
+    : query(collection(db, 'phieu_ck_tam'), where('trangThai', '==', 'cho'));
+  cktUnsub = onSnapshot(q, (snap) => {
+    cktDs = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (b.taoLuc?.toMillis?.() || 0) - (a.taoLuc?.toMillis?.() || 0));
+    veCktDs();
+  }, (e) => { console.warn('phieu_ck_tam:', e.message); cktUnsub = null; cktDs = []; veCktDs(); });
+}
+function cktGio(ts) {
+  const t = ts?.toDate ? ts.toDate() : null;
+  return t ? t.toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : '';
+}
+function veCktDs() {
+  const el = document.getElementById('ckt-wrap'); if (!el) return;
+  const nutTam = document.getElementById('btn-ckt-luu');
+  if (nutTam) nutTam.style.display = cktAdmin() && !currentNhap.tuTam ? '' : 'none';
+  const t = currentNhap.tuTam;
+  if (t) {
+    el.innerHTML = `<div style="background:#FEF3C7;border:1px solid #FCD34D;border-radius:8px;padding:7px 10px;margin-bottom:6px;font-size:13px">
+      <div style="display:flex;gap:6px;align-items:center"><div style="flex:1;min-width:0"><b>Chuyển theo phiếu tạm ${escHtml(t.ma)}</b>
+        <div style="font-size:12px;color:#92400E">Chuyển đúng hàng & số lượng bên dưới — không sửa được. Thiếu hàng thì báo quản lý.</div></div>
+        <button class="btn-xs" onclick="cktThoat()">Thoát</button></div>
+      ${t.ghiChu ? `<div style="margin-top:4px;color:#7C2D12">📝 ${escHtml(t.ghiChu)}</div>` : ''}</div>`;
+    return;
+  }
+  const choDs = cktDs.filter(p => p.trangThai === 'cho' && (cktAdmin() || dsChieuChuyenDuocPhep().includes(p.chieu)));
+  const xongDs = cktAdmin() ? cktDs.filter(p => p.trangThai === 'xong').slice(0, 10) : [];
+  if (!choDs.length && !xongDs.length) { el.innerHTML = ''; return; }
+  const the = (p) => {
+    const ds = p.items || [];
+    const tom = ds.slice(0, 3).map(d => `${escHtml(d.ten || d.sku)} ×${d.sl}`).join(', ') + (ds.length > 3 ? ` … +${ds.length - 3} mã` : '');
+    const xong = p.trangThai === 'xong';
+    return `<div style="background:#fff;border:1px solid ${xong ? '#BBF7D0' : '#BFDBFE'};border-radius:8px;padding:7px 9px;margin-top:6px">
+      <div style="display:flex;gap:6px;align-items:flex-start">
+        <div style="flex:1;min-width:0">
+          <div style="font-size:13.5px;font-weight:700">${escHtml(p.ma || p.id)} · ${escHtml(CHIEU_CHUYEN[p.chieu]?.ten || '')}</div>
+          <div style="font-size:12px;color:var(--text2)">${ds.length} mã · SL ${p.tongSL ?? ds.reduce((a, d) => a + (Number(d.sl) || 0), 0)} · ${escHtml(p.nguoiTao?.ten || '')} ${cktGio(p.taoLuc)}</div>
+          <div style="font-size:12px;margin-top:2px">${tom}</div>
+          ${p.ghiChu ? `<div style="font-size:12px;color:#7C2D12;margin-top:2px">📝 ${escHtml(p.ghiChu)}</div>` : ''}
+          ${xong ? `<div style="font-size:12px;color:#15803D;margin-top:2px">✓ Đã chuyển: phiếu ${escHtml(p.maPhieu || '')} · ${escHtml(p.xongBoi?.ten || '')} ${cktGio(p.xongLuc)}</div>` : ''}
+        </div>
+        ${xong ? '' : `<div style="display:flex;flex-direction:column;gap:4px;flex-shrink:0">
+          ${dsChieuChuyenDuocPhep().includes(p.chieu) ? `<button class="btn-g" style="margin:0;padding:6px 12px;font-size:13px;width:auto" onclick="cktChuyen('${p.id}')">Chuyển</button>` : ''}
+          ${cktAdmin() ? `<button class="btn-xs danger" onclick="cktXoa('${p.id}')">Xóa</button>` : ''}</div>`}
+      </div></div>`;
+  };
+  el.innerHTML = `<div style="border:1px solid #93C5FD;background:#EFF6FF;border-radius:8px;margin-bottom:6px">
+    <div onclick="cktMoDong()" style="padding:7px 10px;font-size:13.5px;font-weight:700;color:#1E3A8A;cursor:pointer;display:flex;justify-content:space-between">
+      <span>📋 Phiếu tạm chờ chuyển (${choDs.length})</span><span>${cktMo ? '▲' : '▼'}</span></div>
+    ${cktMo ? `<div style="max-height:38vh;overflow:auto;padding:0 8px 8px">
+      ${choDs.length ? choDs.map(the).join('') : '<div style="font-size:12.5px;color:var(--text2);padding:4px 2px">Không có phiếu nào đang chờ.</div>'}
+      ${xongDs.length ? `<div style="font-size:12px;font-weight:700;color:var(--text2);margin-top:8px">Đã chuyển gần đây</div>${xongDs.map(the).join('')}` : ''}
+    </div>` : ''}</div>`;
+}
+window.cktMoDong = function() { cktMo = !cktMo; veCktDs(); requestAnimationFrame(() => bhVuaManHinh()); };
+// Admin: lưu hàng đang soạn thành phiếu tạm (không cần ảnh, chưa trừ / cộng kho nào)
+window.cktLuuTam = async function() {
+  if (!cktAdmin() || currentNhap.tuTam) return;
+  if (!currentNhap.items.length) { showToast('Chưa có hàng nào', true); return; }
+  const cc = CHIEU_CHUYEN[ckChieu]; if (!cc) { showToast('Chọn chiều chuyển', true); return; }
+  const kc = currentNhap.items.filter(i => allSKUs.find(s => s.id === i.skuId || s.sku === i.sku)?.khoChung);
+  if (kc.length) { alert(`Mã kho chung không chuyển kho được — xóa khỏi phiếu:\n\n${kc.map(i => '· ' + i.sku).join('\n')}`); return; }
+  const tongSL = r3(currentNhap.items.reduce((a, i) => a + (Number(i.sl) || 0), 0));
+  const ghiChu = await hoiNhap(`Lưu phiếu tạm ${cc.ten}?\n\n${currentNhap.items.length} mã · tổng SL ${tongSL}. Chưa trừ / cộng kho nào.\nNhân viên vào Chuyển kho sẽ thấy phiếu, chuyển đúng hàng & số lượng rồi chụp ảnh lưu.\n\nGhi chú cho nhân viên (không bắt buộc):`, '');
+  if (ghiChu === null || ghiChu === undefined || ghiChu === false) return;
+  const nut = document.getElementById('btn-ckt-luu'); if (nut) nut.disabled = true;
+  try {
+    const ma = await layMaPhieuMoi('CKT', 'ckt');
+    await setDoc(doc(db, 'phieu_ck_tam', ma), {
+      ma, chieu: ckChieu, trangThai: 'cho',
+      items: currentNhap.items.map(i => ({ skuId: i.skuId || '', sku: i.sku || '', ten: i.ten || '', sl: Number(i.sl) || 0 })),
+      tongSL, ghiChu: String(ghiChu || '').trim().slice(0, 300),
+      nguoiTao: { uid: currentUser.uid, ten: currentUserData?.ten || currentUser.email || '' },
+      taoLuc: serverTimestamp()
+    });
+    currentNhap = { items: [], photos: [] };
+    renderNhapItems(); renderNhapPhotos();
+    cktMo = true; veCktDs();
+    showToast('Đã lưu phiếu tạm ' + ma);
+  } catch(e) { alert('Chưa lưu được phiếu tạm: ' + e.message); }
+  if (nut) nut.disabled = false;
+};
+window.cktXoa = async function(id) {
+  const p = cktDs.find(x => x.id === id); if (!p || !cktAdmin()) return;
+  if (!await hoiXacNhan(`Xóa phiếu tạm ${p.ma || id}?\n\nNhân viên sẽ không thấy phiếu này nữa.`, { nutDongY: 'Xóa' })) return;
+  try {
+    await updateDoc(doc(db, 'phieu_ck_tam', id), { trangThai: 'huy', huyLuc: serverTimestamp(), huyBoi: { uid: currentUser.uid, ten: currentUserData?.ten || '' } });
+    showToast('Đã xóa phiếu tạm');
+  } catch(e) { alert('Chưa xóa được: ' + e.message); }
+};
+// Nhân viên: nạp phiếu tạm vào màn chuyển kho (khóa hàng / số lượng / chiều)
+window.cktChuyen = async function(id) {
+  const p = cktDs.find(x => x.id === id); if (!p || p.trangThai !== 'cho') return;
+  if (!dsChieuChuyenDuocPhep().includes(p.chieu)) { showToast('Bạn không có quyền chuyển chiều này', true); return; }
+  if (currentNhap.items.length && !await hoiXacNhan('Hàng đang soạn trên màn hình sẽ được thay bằng hàng của phiếu tạm. Tiếp tục?', { nutDongY: 'Tiếp tục' })) return;
+  const items = [], mat = [];
+  for (const d of p.items || []) {
+    const sp = allSKUs.find(s => s.id === d.skuId) || allSKUs.find(s => s.sku === d.sku);
+    if (!sp) { mat.push(d.sku || d.ten); continue; }
+    const sl = Number(d.sl) || 0, gia = Number(sp.gia) || 0;
+    items.push({ ten: sp.ten || d.ten || '', sku: sp.sku || '', skuId: sp.id, sl, gia, tong: sl * gia });
+  }
+  if (mat.length) { alert(`Phiếu tạm có mã không còn trong danh mục:\n${mat.join(', ')}\n\nBáo quản lý sửa lại phiếu tạm.`); return; }
+  ckChieu = p.chieu;
+  currentNhap = { items, photos: [], tuTam: { id: p.id, ma: p.ma || p.id, ghiChu: p.ghiChu || '', chieu: p.chieu } };
+  veChonKhoPhieu('nhap');
+  veCktDs();
+  requestAnimationFrame(() => bhVuaManHinh());
+  showToast('Đã nạp phiếu tạm — chụp ảnh hàng rồi bấm Lưu');
+};
+window.cktThoat = function() {
+  currentNhap = { items: [], photos: [] };
+  veChonKhoPhieu('nhap');
+  renderNhapItems(); renderNhapPhotos(); veCktDs();
+  requestAnimationFrame(() => bhVuaManHinh());
+};
+function cktKhoa() { if (!currentNhap.tuTam) return false; showToast('Đang chuyển theo phiếu tạm — không sửa hàng / số lượng được', true); return true; }
 
 window.submitNhap = async function() {
   if (!currentNhap.items.length) { showToast('Chưa có hàng nào', true); return; }
@@ -24400,9 +24538,17 @@ window.submitNhap = async function() {
   const cc = CHIEU_CHUYEN[chieu];
   const branch = (m) => m === 'san' ? KHO.SAN.branchId : KHO.CUA_HANG.branchId;
   if (!currentNhap.photos.length) { showToast('Chụp ảnh hàng hóa trước khi lưu!!!', true); return; }
+  const tam = currentNhap.tuTam || null;
+  if (tam) {
+    try {
+      const s = await getDoc(doc(db, 'phieu_ck_tam', tam.id));
+      if (!s.exists() || s.data().trangThai !== 'cho') { alert(`Phiếu tạm ${tam.ma} đã được chuyển hoặc đã bị xóa — không lưu nữa.`); cktThoat(); return; }
+      if (s.data().chieu !== chieu) { showToast('Chiều chuyển không khớp phiếu tạm', true); return; }
+    } catch(e) { showToast('Không kiểm tra được phiếu tạm: ' + e.message, true); return; }
+  }
   const kcTrongPhieu = currentNhap.items.filter(i => allSKUs.find(s => s.id === i.skuId || s.sku === i.sku)?.khoChung);
   if (kcTrongPhieu.length) { alert(`Mã kho chung không chuyển kho được — xóa khỏi phiếu:\n\n${kcTrongPhieu.map(i => '· ' + i.sku).join('\n')}\n\nHàng kho chung để ở quầy nhưng tồn tính ở Kho Online; bán tại quầy app tự chuyển.`); return; }
-  if (!await hoiXacNhan(`Lưu phiếu chuyển ${cc.ten}?`, { nutDongY: 'Lưu phiếu' })) return;
+  if (!await hoiXacNhan(`Lưu phiếu chuyển ${cc.ten}${tam ? ` theo phiếu tạm ${tam.ma}` : ''}?`, { nutDongY: 'Lưu phiếu' })) return;
   const btn = document.getElementById('btn-nhap-submit');
   btn.disabled = true; btn.textContent = 'Đang lưu...';
   try {
@@ -24442,8 +24588,13 @@ window.submitNhap = async function() {
       deleted: false,
       versions: [],
       kiotvietCode: kvData.kiotvietCode || null,
-      kiotvietId: kvData.kiotvietId || null
+      kiotvietId: kvData.kiotvietId || null,
+      ...(tam ? { tuPhieuTam: tam.id, maPhieuTam: tam.ma } : {})
     });
+    if (tam) {
+      try { await updateDoc(doc(db, 'phieu_ck_tam', tam.id), { trangThai: 'xong', maPhieu, xongLuc: serverTimestamp(), xongBoi: { uid: currentUser.uid, ten: currentUserData?.ten || currentUser.email || '' } }); }
+      catch(e) { console.error('Không cập nhật được phiếu tạm:', e); showToast('Phiếu đã lưu nhưng chưa đánh dấu phiếu tạm đã chuyển — báo quản lý', true); }
+    }
     // Trừ tồn kho app — sổ này song song với chi nhánh Sàn TMĐT bên KiotViet.
     // Làm SAU khi đã lưu phiếu để nếu lưu hỏng thì tồn không bị trừ oan.
     let ketQuaTon = { soDong: 0, boQuaCombo: [] };
@@ -24461,6 +24612,7 @@ window.submitNhap = async function() {
     currentNhap = { items: [], photos: [] };
     renderNhapItems();
     renderNhapPhotos();
+    veCktDs();
     // Nếu KiotViet không cho tạo thẳng trạng thái "đã nhận" thì phải báo cho người dùng
     // biết mà vào bấm, nếu không tồn kho chi nhánh đích sẽ không tăng.
     if (kvData.canBamNhanHangThuCong) {
@@ -32536,7 +32688,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v866</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v867</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -32594,7 +32746,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v866</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v867</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -32644,7 +32796,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v866</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v867</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -32661,7 +32813,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v866</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v867</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
@@ -32723,6 +32875,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
       <div class="panel" id="panel-nhap-tao">
         <!-- Giống màn Bán hàng: chọn chiều, tìm/quét là thêm thẳng, danh sách cuộn, phần lưu cố định dưới -->
         <div class="bh-khung" id="ck-khung">
+          <div id="ckt-wrap"></div>
           <div id="nhap-chieu-wrap"></div>
           <div style="display:flex;gap:6px;margin:6px 0 6px;align-items:stretch">
             <div class="field sku-wrap" style="flex:1;min-width:0;margin:0">
@@ -32747,7 +32900,10 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
                 <button class="btn-outline chi-admin-anh" style="flex:0 0 auto;width:auto;margin:0;padding:7px 10px;white-space:nowrap;display:none" onclick="chonAnhTuMay('nhap')" title="Chọn ảnh từ máy (Admin)">🖼</button>
               </div>
             </div>
-            <button class="btn-g" id="btn-nhap-submit" style="margin:0" onclick="submitNhap()">Lưu phiếu chuyển kho</button>
+            <div style="display:flex;gap:6px">
+              <button class="btn-outline" id="btn-ckt-luu" style="flex:0 0 auto;width:auto;margin:0;padding:10px 12px;white-space:nowrap;display:none" onclick="cktLuuTam()" title="Lưu thành phiếu tạm để nhân viên chuyển (Admin)">Lưu phiếu tạm</button>
+              <button class="btn-g" id="btn-nhap-submit" style="margin:0;flex:1" onclick="submitNhap()">Lưu phiếu chuyển kho</button>
+            </div>
           </div>
         </div>
       </div>
