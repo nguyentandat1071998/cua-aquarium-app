@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 867;
+  const APP_VERSION = 868;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -273,7 +273,7 @@ import { initializeFirestore, persistentLocalCache, persistentSingleTabManager, 
 const NK_BO_QUA = new Set(['nhat_ky', 'dem_phieu', 'the_kho', 'lich_cong_khai', 'anh_phieu', 'anh_cham_cong', 'gio_tem', 'dang_nhap', 'gio_1688']);
 const NK_COL = {
   skus: ['Hàng hóa', 'Kho'], ton_san: ['Tồn Kho Online', 'Kho'], gia_von: ['Giá vốn', 'Kho'], nhom_hang: ['Nhóm hàng', 'Kho'],
-  phieu_chuyenkho: ['Phiếu chuyển kho', 'Kho'], phieu_ck_tam: ['Phiếu chuyển kho tạm', 'Kho'], phieu_huy: ['Phiếu xuất hủy', 'Kho'], phieu_nhap_san: ['Phiếu nhập kho', 'Kho'], moc_hang_hong: ['Mốc hàng hỏng', 'Kho'],
+  phieu_chuyenkho: ['Phiếu chuyển kho', 'Kho'], phieu_ck_tam: ['Phiếu chuyển kho tạm', 'Kho'], don_web: ['Đơn web', 'Bán hàng'], phieu_huy: ['Phiếu xuất hủy', 'Kho'], phieu_nhap_san: ['Phiếu nhập kho', 'Kho'], moc_hang_hong: ['Mốc hàng hỏng', 'Kho'],
   don_dat_hang: ['Đơn đặt hàng', 'Đặt hàng'], don_dat_hang_gia: ['Giá / thanh toán đơn đặt hàng', 'Đặt hàng'], nha_cung_cap: ['Nhà cung cấp', 'Đặt hàng'],
   so_quy: ['Phiếu thu / chi', 'Sổ quỹ'], ket_ca: ['Kết ca', 'Sổ quỹ'], phieu_dung_nb: ['Phiếu xuất dùng nội bộ', 'Kho'],
   don_ban_le: ['Đơn bán lẻ', 'Bán hàng'], phieu_tra_hang: ['Phiếu trả hàng', 'Bán hàng'], lenh_in: ['Lệnh in', 'Bán hàng'],
@@ -3106,7 +3106,7 @@ const ANH_XA_QUYEN_THEO_MOD = {
   baocao: 'bc_ngay', tknhap: 'bc_tk_nhap', tkxuat: 'bc_tk_xuat', nhaphang: 'nhaphang', dathang: 'dathang',
   hanghoa: 'hanghoa', banhang: 'banhang', dungnb: 'dungnb', datcoc: 'datcoc', thuchi: 'soquy', ketca: 'ketca', hanghoan: 'tmdt_hoantra', doisoat: 'tmdt_doisoat', kiemkho: 'kiemkho',
   donbanle: 'donbanle', khachhang: 'khachhang', tmdt: 'tmdt', quetdonggoi: 'quetdonggoi',
-  chamcong: 'chamcong', luongnv: 'luong', nhacungcap: 'nhacungcap'
+  chamcong: 'chamcong', luongnv: 'luong', nhacungcap: 'nhacungcap', donweb: 'donweb'
 };
 
 window.switchModule = function(mod) {
@@ -3217,6 +3217,13 @@ window.switchModule = function(mod) {
     document.getElementById(`panel-${mod}-main`).style.display = 'block';
     document.getElementById('sub-tab-bar').style.display = 'none';
     if (mod === 'thuchi') renderThuChi(); else renderKetCa();
+    return;
+  }
+  if (mod === 'donweb') {
+    document.querySelectorAll('.panel').forEach(p => p.style.display = 'none');
+    document.getElementById('panel-donweb-main').style.display = 'block';
+    document.getElementById('sub-tab-bar').style.display = 'none';
+    renderDonWeb();
     return;
   }
   if (mod === 'khuyenmai') {
@@ -16566,6 +16573,122 @@ function kmMoTa(k) {
   return `${tp.map(t => `${t.sl} × ${kmTenSku(t.sku)}`).join(' + ') || '(chưa chọn hàng)'} = ${fmt(k.combo?.gia || 0)}đ${goc > (k.combo?.gia || 0) ? ` (gốc ${fmt(goc)}đ)` : ''}`;
 }
 
+// ===== ĐƠN WEB (thuysinhcua.com) =====
+// Khách đặt trên web -> máy chủ tạo don_web/WEBxxxxx (giá tính lại phía máy chủ). Nhân viên có quyền "donweb" xem,
+// gọi / Zalo xác nhận, đổi trạng thái: Mới -> Đã xác nhận -> Đã giao (hoặc Hủy). Đơn chuyển khoản: máy chủ dò sổ quỹ
+// KiotViet theo nội dung = mã đơn (khách mở trang đơn hoặc nhân viên bấm "Dò tiền").
+const DW_TT = { moi: ['Mới', '#DC2626', '#FEE2E2'], xacnhan: ['Đã xác nhận', '#1D4ED8', '#DBEAFE'], dagiao: ['Đã giao', '#15803D', '#DCFCE7'], huy: ['Đã hủy', '#6B7280', '#F3F4F6'] };
+let dwDs = [], dwUnsub = null, dwLoc = 'moi', dwTim = '';
+function dwGio(ts) { const t = ts?.toDate ? ts.toDate() : ts ? new Date(ts) : null; return t ? t.toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : ''; }
+function renderDonWeb() {
+  const el = document.getElementById('donweb-content'); if (!el) return;
+  if (!coQuyen('donweb')) { el.innerHTML = '<p class="info-note">Bạn chưa được cấp quyền xem đơn web.</p>'; return; }
+  if (!dwUnsub) {
+    el.innerHTML = '<div class="loading">Đang tải đơn web...</div>';
+    dwUnsub = onSnapshot(query(collection(db, 'don_web'), orderBy('taoLuc', 'desc'), limit(150)), (snap) => {
+      dwDs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      if (activeModule === 'donweb') veDonWeb();
+    }, (e) => { el.innerHTML = `<p class="info-note" style="color:var(--red)">Không tải được đơn web: ${escHtml(e.message)}</p>`; dwUnsub = null; });
+    return;
+  }
+  veDonWeb();
+}
+function veDonWeb() {
+  const el = document.getElementById('donweb-content'); if (!el) return;
+  const dem = (k) => dwDs.filter(d => (d.trangThai || 'moi') === k).length;
+  const t = boDauTim(dwTim || '');
+  const ds = dwDs.filter(d => (dwLoc === 'tatca' || (d.trangThai || 'moi') === dwLoc)
+    && (!t || boDauTim(`${d.ma} ${d.ten} ${d.sdt} ${(d.items || []).map(x => x.ten).join(' ')}`).includes(t)));
+  const chip = (k, ten) => `<button class="sq-chip${dwLoc === k ? ' on' : ''}" onclick="dwChonLoc('${k}')">${ten}${k !== 'tatca' && dem(k) ? ` (${dem(k)})` : ''}</button>`;
+  el.innerHTML = `<div style="max-width:720px;margin:0 auto;padding:10px 4px">
+    <div style="font-size:12px;color:var(--text2);margin-bottom:8px">Đơn khách đặt trên website. Gọi / nhắn Zalo xác nhận, báo phí ship rồi đổi trạng thái. Đơn chuyển khoản: bấm <b>Dò tiền</b> để kiểm tra tiền về.</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">${chip('moi', 'Mới')}${chip('xacnhan', 'Đã xác nhận')}${chip('dagiao', 'Đã giao')}${chip('huy', 'Đã hủy')}${chip('tatca', 'Tất cả')}</div>
+    <input type="text" placeholder="Tìm mã đơn, tên, SĐT, hàng..." value="${escHtml(dwTim)}" oninput="dwTimDon(this.value)" style="width:100%;margin-bottom:8px">
+    <div id="dw-ds">${ds.length ? ds.map(dwThe).join('') : '<div class="empty-msg" style="padding:20px">Không có đơn nào.</div>'}</div></div>`;
+}
+function dwThe(d) {
+  const tt = DW_TT[d.trangThai || 'moi'] || DW_TT.moi;
+  const tong = Number(d.tong) || 0, daTT = Number(d.daTT) || 0;
+  const ck = d.cachTra === 'ck';
+  const thanhToan = ck ? (daTT >= tong ? `<b style="color:#15803D">Đã chuyển khoản đủ ${fmt(daTT)}đ</b>` : daTT > 0 ? `<b style="color:#B45309">Đã nhận ${fmt(daTT)}đ / ${fmt(tong)}đ</b>` : '<b style="color:#B45309">Chuyển khoản — chưa thấy tiền</b>') : 'Thanh toán khi nhận hàng (COD)';
+  const nut = (txt, fn, cls = 'btn-xs') => `<button class="${cls}" onclick="${fn}">${txt}</button>`;
+  const tht = d.trangThai || 'moi';
+  return `<div style="background:var(--surface);border:1px solid var(--border);border-left:4px solid ${tt[1]};border-radius:10px;padding:10px 12px;margin-bottom:8px">
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <b style="font-size:15px">${escHtml(d.ma || d.id)}</b>
+      <span style="font-size:11.5px;font-weight:700;color:${tt[1]};background:${tt[2]};padding:2px 8px;border-radius:999px">${tt[0]}</span>
+      <span style="font-size:12px;color:var(--text2);margin-left:auto">${dwGio(d.taoLuc)}</span>
+    </div>
+    <div style="margin-top:6px;font-size:14px"><b>${escHtml(d.ten || '')}</b> · <a href="tel:${escHtml(d.sdt || '')}">${escHtml(d.sdt || '')}</a> · <a href="https://zalo.me/${escHtml(d.sdt || '')}" target="_blank" rel="noopener">Zalo</a></div>
+    <div style="font-size:13px;color:var(--text2)">📍 ${escHtml(d.diaChi || '')}</div>
+    ${d.ghiChu ? `<div style="font-size:13px;color:#7C2D12;margin-top:2px">📝 Khách ghi: ${escHtml(d.ghiChu)}</div>` : ''}
+    <div style="margin-top:6px;border-top:1px dashed var(--border);padding-top:6px">
+      ${(d.items || []).map(x => `<div style="display:flex;gap:8px;font-size:13.5px"><span style="flex:1">${escHtml(x.ten || x.sku)} <span style="color:var(--text2);font-size:11.5px">${escHtml(x.sku || '')}</span></span><span>${x.sl} × ${fmt(x.gia)}đ</span></div>`).join('')}
+      <div style="display:flex;justify-content:space-between;font-weight:700;margin-top:4px"><span>Tổng tiền hàng</span><span>${fmt(tong)}đ</span></div>
+      <div style="font-size:12.5px;margin-top:2px">${thanhToan}</div>
+    </div>
+    ${d.ghiChuNV ? `<div style="font-size:12.5px;color:#1E3A8A;margin-top:4px">💬 NV: ${escHtml(d.ghiChuNV)}</div>` : ''}
+    ${d.lyDoHuy ? `<div style="font-size:12.5px;color:#6B7280;margin-top:2px">Lý do hủy: ${escHtml(d.lyDoHuy)}</div>` : ''}
+    ${d.xuLyBoi?.ten ? `<div style="font-size:11.5px;color:var(--text2);margin-top:2px">Cập nhật: ${escHtml(d.xuLyBoi.ten)} ${dwGio(d.xuLyLuc)}</div>` : ''}
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
+      ${tht === 'moi' ? nut('✓ Đã xác nhận', `dwDoi('${d.id}','xacnhan')`, 'btn-g" style="margin:0;width:auto;padding:6px 12px;font-size:13px') : ''}
+      ${tht === 'xacnhan' ? nut('✓ Đã giao', `dwDoi('${d.id}','dagiao')`, 'btn-g" style="margin:0;width:auto;padding:6px 12px;font-size:13px') : ''}
+      ${ck && daTT < tong && tht !== 'huy' ? nut('Dò tiền', `dwDoTien('${d.id}', this)`) : ''}
+      ${nut('Ghi chú', `dwGhiChu('${d.id}')`)}
+      ${tht !== 'huy' && tht !== 'dagiao' ? nut('Hủy đơn', `dwDoi('${d.id}','huy')`, 'btn-xs danger') : ''}
+      ${tht === 'huy' || tht === 'dagiao' ? nut('Mở lại', `dwDoi('${d.id}','moi')`) : ''}
+    </div></div>`;
+}
+window.dwChonLoc = function(k) { dwLoc = k; veDonWeb(); };
+window.dwTimDon = function(v) { dwTim = v; clearTimeout(window.__dwT); window.__dwT = setTimeout(() => { veDonWeb(); const o = document.querySelector('#donweb-content input'); if (o) { o.focus(); o.setSelectionRange(o.value.length, o.value.length); } }, 250); };
+window.dwDoi = async function(id, tt) {
+  const d = dwDs.find(x => x.id === id); if (!d) return;
+  const them = {};
+  if (tt === 'huy') {
+    const ly = await hoiNhap(`Hủy đơn ${d.ma}?\n\nLý do hủy:`, '');
+    if (ly === null || ly === undefined || ly === false) return;
+    them.lyDoHuy = String(ly).trim().slice(0, 200);
+  } else if (!await hoiXacNhan(`Chuyển đơn ${d.ma} sang "${DW_TT[tt][0]}"?`, { nutDongY: 'Đồng ý' })) return;
+  try {
+    await updateDoc(doc(db, 'don_web', id), { trangThai: tt, ...them, xuLyLuc: serverTimestamp(), xuLyBoi: { uid: currentUser.uid, ten: currentUserData?.ten || '' } });
+    showToast('Đã cập nhật đơn ' + d.ma);
+  } catch(e) { alert('Chưa cập nhật được: ' + e.message); }
+};
+window.dwGhiChu = async function(id) {
+  const d = dwDs.find(x => x.id === id); if (!d) return;
+  const g = await hoiNhap(`Ghi chú nội bộ cho đơn ${d.ma} (khách không thấy):`, d.ghiChuNV || '');
+  if (g === null || g === undefined || g === false) return;
+  try { await updateDoc(doc(db, 'don_web', id), { ghiChuNV: String(g).trim().slice(0, 300), xuLyLuc: serverTimestamp(), xuLyBoi: { uid: currentUser.uid, ten: currentUserData?.ten || '' } }); }
+  catch(e) { alert('Chưa lưu được: ' + e.message); }
+};
+window.dwDoTien = async function(id, nut) {
+  const d = dwDs.find(x => x.id === id); if (!d) return;
+  nut.disabled = true; nut.textContent = 'Đang dò...';
+  try {
+    const r = await fetch(WORKER_URL + '/web/don', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ma: d.ma, sdt: d.sdt }) });
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.loi || 'Lỗi');
+    showToast(j.daTT >= j.tong ? `Đã nhận đủ ${fmt(j.daTT)}đ` : j.daTT > 0 ? `Mới nhận ${fmt(j.daTT)}đ / ${fmt(j.tong)}đ` : 'Chưa thấy tiền về (máy chủ dò tối đa 15 giây 1 lần)');
+  } catch(e) { showToast('Dò tiền lỗi: ' + e.message, true); }
+  nut.disabled = false; nut.textContent = 'Dò tiền';
+};
+// Form hàng hóa: bật / tắt hiện trên web (Admin). Mã cùng nhóm cùng loại thì hỏi áp cho cả nhóm.
+window.hhDoiWeb = async function(id, bat, o) {
+  const s = allSKUs.find(x => x.id === id); if (!s) return;
+  if (bat && !(Number(s.gia) > 0)) { showToast('Mã chưa có giá bán — không hiện lên web được', true); o.checked = false; return; }
+  let ds = [s];
+  const cung = s.nhomCL ? allSKUs.filter(x => x.id !== s.id && !x.deleted && x.nhomCL === s.nhomCL && !!x.webHien !== bat) : [];
+  if (cung.length && await hoiXacNhan(`${bat ? 'Bật' : 'Tắt'} hiện trên web cho cả ${cung.length} mã cùng nhóm với ${s.sku}?\n\n${cung.slice(0, 8).map(x => '· ' + x.sku).join('\n')}${cung.length > 8 ? '\n…' : ''}`, { nutDongY: 'Cả nhóm', nutHuy: 'Chỉ mã này' })) ds = [s, ...cung];
+  o.disabled = true;
+  try {
+    const b = writeBatch(db);
+    for (const x of ds) b.update(doc(db, 'skus', x.id), { webHien: bat });
+    await b.commit();
+    showToast(`${bat ? 'Đã bật' : 'Đã tắt'} hiện trên web: ${ds.length} mã (web cập nhật sau vài phút)`);
+  } catch(e) { o.checked = !bat; alert('Chưa lưu được: ' + e.message); }
+  o.disabled = false;
+};
+
 async function renderKhuyenMai() {
   const el = document.getElementById('khuyenmai-content');
   if (!el) return;
@@ -19152,7 +19275,7 @@ function hhTheSku(s, trongNhom = false) {
           ? `<img loading="lazy" src="${anhThumbUrl(s.anhFileId,150)}" onclick="viewPhoto('${anhThumbUrl(s.anhFileId,900)}')" style="width:64px;height:64px;object-fit:cover;border-radius:6px;flex-shrink:0;cursor:pointer">`
           : `<div style="width:64px;height:64px;border-radius:6px;background:var(--bg);flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:10px;color:var(--text3);text-align:center">Không ảnh</div>`}
         <div style="flex:1;min-width:0">
-          <div style="font-weight:700;font-size:${trongNhom ? 13.5 : 15}px;margin-bottom:2px">${escHtml(s.ten||'')}${s.banTrucTiep === false ? ' <span title="Không hiện ở Bán hàng" style="background:#F1F5F9;color:#64748B;font-size:11px;padding:1px 6px;border-radius:4px;font-weight:600">KHÔNG BÁN TRỰC TIẾP</span>' : ''}${s.ngungNhap && !s.laLayout ? ' <span title="Bán hết tồn rồi thôi, không nhập thêm" style="background:#FEF3C7;color:#92400E;font-size:11px;padding:1px 6px;border-radius:4px;font-weight:600">NGỪNG NHẬP</span>' : ''}${s.choBanAm ? ' <span title="Hết tồn vẫn bán được" style="background:#EEF2FF;color:#3730A3;font-size:11px;padding:1px 6px;border-radius:4px;font-weight:600">BÁN ÂM</span>' : ''}${s.laCombo ? ' <span style="background:#EDE9FE;color:#5B21B6;font-size:11px;padding:1px 6px;border-radius:4px;font-weight:600">COMBO</span>' : ''}${s.khoChung ? ' <span title="Hàng để ở quầy, bán cả online — tồn tính ở Kho Online" style="background:#CFFAFE;color:#0E7490;font-size:11px;padding:1px 6px;border-radius:4px;font-weight:600">KHO CHUNG · Ở QUẦY</span>' : ''}</div>
+          <div style="font-weight:700;font-size:${trongNhom ? 13.5 : 15}px;margin-bottom:2px">${escHtml(s.ten||'')}${s.banTrucTiep === false ? ' <span title="Không hiện ở Bán hàng" style="background:#F1F5F9;color:#64748B;font-size:11px;padding:1px 6px;border-radius:4px;font-weight:600">KHÔNG BÁN TRỰC TIẾP</span>' : ''}${s.ngungNhap && !s.laLayout ? ' <span title="Bán hết tồn rồi thôi, không nhập thêm" style="background:#FEF3C7;color:#92400E;font-size:11px;padding:1px 6px;border-radius:4px;font-weight:600">NGỪNG NHẬP</span>' : ''}${s.choBanAm ? ' <span title="Hết tồn vẫn bán được" style="background:#EEF2FF;color:#3730A3;font-size:11px;padding:1px 6px;border-radius:4px;font-weight:600">BÁN ÂM</span>' : ''}${s.laCombo ? ' <span style="background:#EDE9FE;color:#5B21B6;font-size:11px;padding:1px 6px;border-radius:4px;font-weight:600">COMBO</span>' : ''}${s.khoChung ? ' <span title="Hàng để ở quầy, bán cả online — tồn tính ở Kho Online" style="background:#CFFAFE;color:#0E7490;font-size:11px;padding:1px 6px;border-radius:4px;font-weight:600">KHO CHUNG · Ở QUẦY</span>' : ''}${s.webHien ? ' <span title="Đang hiện trên website thuysinhcua.com" style="background:#DCFCE7;color:#166534;font-size:11px;padding:1px 6px;border-radius:4px;font-weight:600">WEB</span>' : ''}</div>
           <div style="font-size:13px;color:var(--text2);margin-bottom:2px">${escHtml(s.sku||'—')}</div>
           <div style="font-size:13px;color:var(--text2);margin-bottom:2px">${[currentUserData.role === 'admin' ? (s.laCombo ? `Vốn: ${giaVonDonVi(s) != null ? fmt(giaVonDonVi(s)) + 'đ' : '—'} <span style="font-size:11px">(cộng từ thành phần)</span>` : nhanVonHaiCot(s)) : '', hienCH ? (s.laCombo ? (() => { const md = giaMacDinhCombo(s.thanhPhanCombo), g = giaBanHang(s); return `Bán: ${fmt(g)}đ${Number(s.gia) > 0 && md > g ? ` <span style="font-size:11px">(lẻ ${fmt(md)}đ)</span>` : !(Number(s.gia) > 0) ? ' <span style="font-size:11px">(mặc định)</span>' : ''}`; })() : `Bán: ${fmt(s.gia||0)}đ`) : ''].filter(Boolean).join(' - ')}</div>
           <div style="font-size:13px;color:var(--text2);margin-bottom:2px;display:flex;gap:10px;flex-wrap:wrap">
@@ -19627,6 +19750,9 @@ async function moFormHangHoa(idSua, laComboMoi) {
         <label style="display:flex;gap:10px;align-items:center;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:9px 10px;margin-bottom:10px;cursor:pointer">
           <input type="checkbox" id="${I('bantt')}" ${s?.banTrucTiep === false ? '' : 'checked'} style="width:19px;height:19px">
           <span style="font-size:13.5px"><b>Bán trực tiếp</b><br><span style="font-size:12px;color:var(--text2)">Bỏ tick thì mã không hiện ở Bán hàng / Đặt cọc (VD combo chỉ để liên kết sàn)</span></span></label>
+        ${s && laAdmin ? `<label style="display:flex;gap:10px;align-items:center;background:${s.webHien ? '#F0FDF4' : 'var(--bg)'};border:1px solid ${s.webHien ? '#86EFAC' : 'var(--border)'};border-radius:8px;padding:9px 10px;margin-bottom:10px;cursor:pointer">
+          <input type="checkbox" ${s.webHien ? 'checked' : ''} onchange="hhDoiWeb('${id}', this.checked, this)" style="width:19px;height:19px">
+          <span style="font-size:13.5px"><b>Hiện trên web thuysinhcua.com</b><br><span style="font-size:12px;color:var(--text2)">Khách xem giá, còn / hết hàng (theo tồn Kho Online) và đặt hàng trên website. Lưu ngay khi tick.</span></span></label>` : ''}
         ${!laCombo ? `<label style="display:flex;gap:10px;align-items:center;background:${s?.ngungNhap ? '#FEF3C7' : 'var(--bg)'};border:1px solid ${s?.ngungNhap ? '#FCD34D' : 'var(--border)'};border-radius:8px;padding:9px 10px;margin-bottom:10px;cursor:pointer">
           <input type="checkbox" id="${I('ngungnhap')}" ${s?.ngungNhap ? 'checked' : ''} style="width:19px;height:19px">
           <span style="font-size:13.5px"><b>Ngừng nhập</b><br><span style="font-size:12px;color:var(--text2)">Bán nốt tồn còn lại, hết thì thôi — không báo sắp hết hàng</span></span></label>` : ''}
@@ -21808,6 +21934,7 @@ const DANH_SACH_MODULE = [
     { key: 'dbl_duyettra', ten: 'Duyệt / từ chối phiếu trả hàng' },
     { key: 'dbl_sua', ten: 'Sửa đơn đã bán: thêm / sửa chia thưởng' }
   ]},
+  { key: 'donweb', ten: 'Đơn web (thuysinhcua.com): xem đơn khách đặt trên website, gọi xác nhận, đổi trạng thái', con: [] },
   { key: 'ketca', ten: 'Kết ca (xem tiền mặt mình đang giữ, thấy "Đã kết ca")', con: [
     { key: 'sq_ketca', ten: 'Quản lý: xem tất cả nhân viên, lập phiếu chi (tiền mặt, có ảnh), kết ca, giao quỹ đầu ca, lịch sử kết ca' }
   ]},
@@ -22033,6 +22160,7 @@ const NHOM_MENU = [
     { key: 'donbanle',  ten: 'Đơn đã bán',     quyen: 'donbanle',  moGi: () => switchModule('donbanle') },
     { key: 'datcoc',    ten: 'Đặt cọc',        quyen: 'datcoc',    moGi: () => switchModule('datcoc') },
     { key: 'ketca',     ten: 'Kết ca',         quyen: 'ketca',     moGi: () => switchModule('ketca') },
+    { key: 'donweb',    ten: 'Đơn web',        quyen: 'donweb',    moGi: () => switchModule('donweb') },
     { key: 'khuyenmai', ten: 'Khuyến mãi',     chiAdmin: true,     moGi: () => switchModule('khuyenmai') },
     { key: 'checklist', ten: 'Checklist',      quyen: 'checklist', moGi: () => switchModule('checklist') }
   ]},
@@ -32688,7 +32816,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v867</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v868</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -32746,7 +32874,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v867</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v868</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -32796,7 +32924,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v867</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v868</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -32813,7 +32941,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v867</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v868</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
@@ -33094,6 +33222,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
       <div class="panel" id="panel-hanghoan-main" style="display:none"><div id="hanghoan-content"></div></div>
       <div class="panel" id="panel-doisoat-main" style="display:none"><div id="doisoat-content"></div></div>
       <div class="panel" id="panel-kiemkho-main" style="display:none"><div id="kiemkho-content"></div></div>
+      <div class="panel" id="panel-donweb-main" style="display:none"><div id="donweb-content"></div></div>
       <div class="panel" id="panel-khuyenmai-main" style="display:none">
         <div id="khuyenmai-content"></div>
       </div>
