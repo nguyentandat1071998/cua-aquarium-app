@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 869;
+  const APP_VERSION = 870;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -26581,6 +26581,7 @@ function kkCacTh() {
 }
 // Danh sách mã của phiếu đang tạo: theo nhóm hàng hoặc theo thương hiệu
 function kkSkuTao(T) {
+  if (T.theo === 'ma') { const m = new Map(allSKUs.map(s => [s.id, s])); return (T.ma || []).map(id => m.get(id)).filter(s => s && !s.deleted && !s.laCombo); }
   if (T.theo !== 'th') return kkSkuTheoNhom(T.nhom, T.kho, T.coTon0);
   const chon = new Set(T.th || []);
   return allSKUs.filter(s => !s.laCombo && !s.deleted && chon.has(kkThCuaSku(s)) && (T.coTon0 || kkTonSku(s, T.kho) !== 0));
@@ -26603,8 +26604,56 @@ window.kkTaoLocTh = function(v) {
   kkTao.timTh = String(v || ''); const t = kkTao.timTh.trim().toLowerCase();
   document.querySelectorAll('#kk-cay label[data-t]').forEach(l => { const c = l.querySelector('input'); l.style.display = !t || l.dataset.t.includes(t) || c.checked ? 'flex' : 'none'; });
 };
+// Chọn từng mã: tìm theo tên / mã (nhiều chữ, không dấu), bấm là thêm vào phiếu
+function kkVeChonMa(T) {
+  const ds = kkSkuTao(T);
+  return `<input type="text" id="kk-tim-ma" placeholder="Gõ tên hoặc mã hàng để thêm (VD: week 140)..." autocomplete="off" value="${escHtml(T.timMa || '')}" oninput="kkTaoTimMa(this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();const b=document.querySelector('#kk-tim-kq [data-id]');if(b)kkTaoThemMa(b.dataset.id);}"
+      style="width:100%;box-sizing:border-box;padding:8px 10px;font-size:14px;border:1.5px solid #93C5FD;border-radius:8px;margin:2px 0 6px">
+    <div id="kk-tim-kq">${kkKqTimMa(T)}</div>
+    <div style="font-size:12.5px;font-weight:700;color:var(--text2);margin:8px 0 4px">Đã chọn <span id="kk-ma-dem">${ds.length}</span> mã</div>
+    <div id="kk-ma-chon">${kkVeMaChon(T)}</div>`;
+}
+function kkKqTimMa(T) {
+  const tim = boDauTim(T.timMa || ''); if (!tim) return '<div style="font-size:12px;color:var(--text2);padding:2px 0">Gõ để tìm hàng — bấm vào dòng là thêm vào phiếu, Enter = thêm dòng đầu.</div>';
+  const tus = tim.split(/\s+/).filter(Boolean), chon = new Set(T.ma || []);
+  const kq = allSKUs.filter(s => !s.laCombo && !s.deleted && !chon.has(s.id)).map(s => {
+    const t = boDauTim(s.ten), m = boDauTim(s.sku);
+    if (!tus.every(x => t.includes(x) || m.includes(x))) return null;
+    return { s, d: m === tim ? 0 : (t.startsWith(tim) || m.startsWith(tim)) ? 1 : 2 };
+  }).filter(Boolean).sort((a, b) => a.d - b.d).slice(0, 20).map(x => x.s);
+  if (!kq.length) return '<div style="font-size:12px;color:var(--text2);padding:2px 0">Không tìm thấy (hoặc đã có trong phiếu).</div>';
+  return kq.map(sp => { const ton = kkTonSku(sp, T.kho);
+    return `<div data-id="${escHtml(sp.id)}" onclick="kkTaoThemMa(this.dataset.id)" style="display:flex;gap:8px;align-items:center;padding:6px 4px;border-bottom:1px solid var(--border);cursor:pointer;font-size:13px">
+      ${sp.anhFileId ? `<img loading="lazy" src="${anhThumbUrl(sp.anhFileId, 80)}" style="width:32px;height:32px;object-fit:cover;border-radius:5px;flex-shrink:0">` : '<div style="width:32px;height:32px;border-radius:5px;background:var(--bg);flex-shrink:0"></div>'}
+      <span style="flex:1;min-width:0">${escHtml(sp.ten || '')}<span style="display:block;font-size:11.5px;color:var(--text2)">${escHtml(sp.sku || '')} · tồn <b style="color:${ton > 0 ? 'var(--green)' : 'var(--red)'}">${ton}</b></span></span>
+      <span style="color:#1D4ED8;font-weight:700;font-size:18px">+</span></div>`; }).join('');
+}
+function kkVeMaChon(T) {
+  const ds = kkSkuTao(T);
+  if (!ds.length) return '<div style="font-size:12px;color:var(--text2)">Chưa chọn mã nào.</div>';
+  return ds.map(sp => `<div style="display:flex;gap:8px;align-items:center;padding:5px 0;border-bottom:1px solid var(--border);font-size:13px">
+    <span style="flex:1;min-width:0">${escHtml(sp.ten || '')}<span style="display:block;font-size:11.5px;color:var(--text2)">${escHtml(sp.sku || '')} · tồn ${kkTonSku(sp, T.kho)}</span></span>
+    <button class="btn-xs" onclick="kkTaoBoChon('${escHtml(sp.id)}')">✕</button></div>`).join('');
+}
+function kkVeLaiChonMa() {
+  const T = kkTao; if (!T) return;
+  const kq = document.getElementById('kk-tim-kq'); if (kq) kq.innerHTML = kkKqTimMa(T);
+  const c = document.getElementById('kk-ma-chon'); if (c) c.innerHTML = kkVeMaChon(T);
+  const d = document.getElementById('kk-ma-dem'); if (d) d.textContent = kkSkuTao(T).length;
+  kkTaoCapNhatSo();
+}
+window.kkTaoTimMa = function(v) { kkTao.timMa = String(v || ''); const kq = document.getElementById('kk-tim-kq'); if (kq) kq.innerHTML = kkKqTimMa(kkTao); };
+window.kkTaoThemMa = function(id) {
+  const T = kkTao; if (!T) return;
+  T.ma = (T.ma || []).filter(x => x !== id);
+  if (T.ma.length >= 1000) { showToast('Tối đa 1000 mã một phiếu', true); return; }
+  T.ma.push(id);
+  kkVeLaiChonMa();
+  document.getElementById('kk-tim-ma')?.focus();
+};
+window.kkTaoBoChon = function(id) { const T = kkTao; if (!T) return; T.ma = (T.ma || []).filter(x => x !== id); kkVeLaiChonMa(); };
 window.kkMoTao = function() {
-  kkTao = kkTao || { kho: 'ch', theo: 'nhom', nhom: [], th: [], coTon0: false };
+  kkTao = kkTao || { kho: 'ch', theo: 'nhom', nhom: [], th: [], ma: [], coTon0: false };
   if (kkTao.kho === 'san' && !coQuyen('hh_kho_san')) kkTao.kho = 'ch';
   kkVeTao();
 };
@@ -26612,26 +26661,27 @@ function kkVeTao() {
   const T = kkTao; const chon = new Set(T.nhom);
   const chaDaChon = (n) => [...chon].some(c => n !== c && n.startsWith(c + ' > '));
   const bo = new Set(T.bo || []);
-  const dsDu = kkSkuTao(T), ds = dsDu.filter(s => !bo.has(s.id));
+  const dsDu = kkSkuTao(T), ds = dsDu.filter(s => T.theo === 'ma' || !bo.has(s.id));
   const soBo = dsDu.length - ds.length;
   const nutKho = (k) => `<button onclick="kkTaoDat('kho','${k}')" style="flex:1;padding:9px;border-radius:8px;font-size:14px;cursor:pointer;border:1.5px solid ${T.kho === k ? '#2563EB' : 'var(--border)'};background:${T.kho === k ? '#EFF6FF' : 'var(--surface)'};color:${T.kho === k ? '#1D4ED8' : 'var(--text)'};font-weight:${T.kho === k ? 700 : 500}">${kkTenKho(k)}</button>`;
   const theoTh = T.theo === 'th';
-  const nutTheo = (k, t) => { const on = (k === 'th') === theoTh; return `<button onclick="kkTaoDat('theo','${k}')" style="flex:1;padding:7px;border-radius:8px;font-size:13.5px;cursor:pointer;border:1.5px solid ${on ? '#16A34A' : 'var(--border)'};background:${on ? '#F0FDF4' : 'var(--surface)'};color:${on ? '#15803D' : 'var(--text2)'};font-weight:${on ? 700 : 500}">${t}</button>`; };
+  const theoMa = T.theo === 'ma';
+  const nutTheo = (k, t) => { const on = (T.theo || 'nhom') === k; return `<button onclick="kkTaoDat('theo','${k}')" style="flex:1;padding:7px;border-radius:8px;font-size:13.5px;cursor:pointer;border:1.5px solid ${on ? '#16A34A' : 'var(--border)'};background:${on ? '#F0FDF4' : 'var(--surface)'};color:${on ? '#15803D' : 'var(--text2)'};font-weight:${on ? 700 : 500}">${t}</button>`; };
   ddbMoKhung('kk-tao-modal', 'Tạo phiếu kiểm kho', 'Chọn kho, rồi chọn nhóm hàng hoặc thương hiệu cần kiểm',
     `<div style="display:flex;gap:8px;margin-bottom:10px">${nutKho('ch')}${coQuyen('hh_kho_san') ? nutKho('san') : ''}</div>
-     <div style="display:flex;gap:8px;margin-bottom:8px">${nutTheo('nhom', 'Theo nhóm hàng')}${nutTheo('th', 'Theo thương hiệu')}</div>
-     <div style="max-height:${T.xemMa ? '26vh' : '46vh'};overflow:auto;border:1px solid var(--border);border-radius:8px;padding:6px 8px" id="kk-cay">
-      ${theoTh ? kkVeCayTh(T) : kkCacNhom().map(n => { const cap = n.split(' > ').length - 1, cha = chaDaChon(n);
+     <div style="display:flex;gap:8px;margin-bottom:8px">${nutTheo('nhom', 'Theo nhóm hàng')}${nutTheo('th', 'Theo thương hiệu')}${nutTheo('ma', 'Chọn từng mã')}</div>
+     <div style="max-height:${T.xemMa && !theoMa ? '26vh' : '46vh'};overflow:auto;border:1px solid var(--border);border-radius:8px;padding:6px 8px" id="kk-cay">
+      ${theoMa ? kkVeChonMa(T) : theoTh ? kkVeCayTh(T) : kkCacNhom().map(n => { const cap = n.split(' > ').length - 1, cha = chaDaChon(n);
         return `<label style="display:flex;gap:8px;align-items:center;padding:5px 0 5px ${cap * 18}px;cursor:pointer;font-size:13.5px;${cap ? '' : 'font-weight:600;'}${cha ? 'opacity:.55' : ''}">
           <input type="checkbox" ${chon.has(n) || cha ? 'checked' : ''} ${cha ? 'disabled' : ''} data-n="${escHtml(n)}" onchange="kkTaoTick(this)" style="width:18px;height:18px;margin:0"> ${escHtml(n.split(' > ').pop())}</label>`; }).join('') || '<span style="font-size:12px;color:var(--text2)">Chưa có nhóm hàng</span>'}
      </div>
-     <label style="display:flex;gap:8px;align-items:center;margin-top:10px;font-size:13.5px;cursor:pointer">
+     ${theoMa ? '' : `<label style="display:flex;gap:8px;align-items:center;margin-top:10px;font-size:13.5px;cursor:pointer">
       <input type="checkbox" ${T.coTon0 ? 'checked' : ''} onchange="kkTaoDat('coTon0',this.checked)" style="width:18px;height:18px;margin:0"> Gồm cả mã đang tồn = 0</label>
-     <div style="font-size:12px;color:var(--text2);margin-top:4px">Mã tồn = 0 mà vẫn còn hàng trên kệ: lúc kiểm cứ quét tem, app cho thêm vào phiếu.</div>
+     <div style="font-size:12px;color:var(--text2);margin-top:4px">Mã tồn = 0 mà vẫn còn hàng trên kệ: lúc kiểm cứ quét tem, app cho thêm vào phiếu.</div>`}
      <div style="margin-top:10px;font-size:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
        <span>Phiếu gồm <b id="kk-tao-so">${ds.length}</b> mã hàng<span id="kk-tao-bo" style="color:#B45309">${soBo ? ` · đã bỏ ${soBo}` : ''}</span></span>
-       ${dsDu.length ? `<button class="btn-xs" style="margin-left:auto" onclick="kkTaoDat('xemMa', !kkTao.xemMa)">${T.xemMa ? 'Ẩn danh sách mã' : '☑ Xem / bỏ bớt mã'}</button>` : ''}</div>
-     ${T.xemMa && dsDu.length ? `<div style="font-size:12px;color:var(--text2);margin:6px 0 4px">Bỏ tick mã không cần kiểm.</div>
+       ${dsDu.length && !theoMa ? `<button class="btn-xs" style="margin-left:auto" onclick="kkTaoDat('xemMa', !kkTao.xemMa)">${T.xemMa ? 'Ẩn danh sách mã' : '☑ Xem / bỏ bớt mã'}</button>` : ''}</div>
+     ${T.xemMa && dsDu.length && !theoMa ? `<div style="font-size:12px;color:var(--text2);margin:6px 0 4px">Bỏ tick mã không cần kiểm.</div>
        <div style="display:flex;gap:6px;margin-bottom:6px">
          <input type="text" placeholder="Tìm tên / mã..." oninput="kkTaoLocMa(this.value)" style="flex:1;min-width:0;padding:7px 9px;font-size:13.5px;border:1.5px solid var(--border);border-radius:8px">
          <button class="btn-xs" onclick="kkTaoChonHet(true)">Chọn hết</button><button class="btn-xs" onclick="kkTaoChonHet(false)">Bỏ hết</button></div>
@@ -26653,7 +26703,7 @@ window.kkTaoTick = function(o) {
 // Bỏ / chọn lại từng mã trong danh sách lúc tạo (không vẽ lại cả khung để giữ chỗ cuộn và ô tìm)
 function kkTaoCapNhatSo() {
   const T = kkTao; if (!T) return;
-  const bo = new Set(T.bo || []), dsDu = kkSkuTao(T), n = dsDu.filter(s => !bo.has(s.id)).length, soBo = dsDu.length - n;
+  const bo = new Set(T.theo === 'ma' ? [] : (T.bo || [])), dsDu = kkSkuTao(T), n = dsDu.filter(s => !bo.has(s.id)).length, soBo = dsDu.length - n;
   const o = document.getElementById('kk-tao-so'); if (o) o.textContent = n;
   const b = document.getElementById('kk-tao-bo'); if (b) b.textContent = soBo ? ` · đã bỏ ${soBo}` : '';
   const nut = document.getElementById('kk-nut-tao'); if (nut) { nut.disabled = !n; nut.textContent = `Tạo phiếu (${n} mã)`; }
@@ -26673,7 +26723,8 @@ window.kkTaoLocMa = function(v) {
   document.querySelectorAll('#kk-tao-ma label').forEach(l => { l.style.display = !t || l.dataset.t.includes(t) ? '' : 'none'; });
 };
 window.kkTaoPhieu = async function() {
-  const T = kkTao, bo = new Set(T.bo || []), ds = kkSkuTao(T).filter(s => !bo.has(s.id));
+  const T = kkTao, bo = new Set(T.bo || []), ds = kkSkuTao(T).filter(s => T.theo === 'ma' || !bo.has(s.id));
+  if (T.theo === 'ma') return kkTaoTuDs(ds.map(s => s.id), T.kho, [], `Chọn từng mã (${ds.length} mã)`);
   if (T.theo === 'th') await kkTaoTuDs(ds.map(s => s.id), T.kho, [], 'Thương hiệu: ' + (() => { const ten = new Map(kkCacTh().map(x => [x[0], x[2]])); return (T.th || []).map(t => t === '__chua' ? 'Chưa có TH' : (ten.get(t) || t)).join(', '); })());
   else await kkTaoTuDs(ds.map(s => s.id), T.kho, T.nhom, '');
 };
@@ -32880,7 +32931,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v869</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v870</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -32938,7 +32989,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v869</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v870</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -32988,7 +33039,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v869</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v870</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -33005,7 +33056,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v869</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v870</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
