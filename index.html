@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 871;
+  const APP_VERSION = 872;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -273,7 +273,7 @@ import { initializeFirestore, persistentLocalCache, persistentSingleTabManager, 
 const NK_BO_QUA = new Set(['nhat_ky', 'dem_phieu', 'the_kho', 'lich_cong_khai', 'anh_phieu', 'anh_cham_cong', 'gio_tem', 'dang_nhap', 'gio_1688']);
 const NK_COL = {
   skus: ['Hàng hóa', 'Kho'], ton_san: ['Tồn Kho Online', 'Kho'], gia_von: ['Giá vốn', 'Kho'], nhom_hang: ['Nhóm hàng', 'Kho'],
-  phieu_chuyenkho: ['Phiếu chuyển kho', 'Kho'], phieu_ck_tam: ['Phiếu chuyển kho tạm', 'Kho'], don_web: ['Đơn web', 'Bán hàng'], phieu_huy: ['Phiếu xuất hủy', 'Kho'], phieu_nhap_san: ['Phiếu nhập kho', 'Kho'], moc_hang_hong: ['Mốc hàng hỏng', 'Kho'],
+  phieu_chuyenkho: ['Phiếu chuyển kho', 'Kho'], phieu_ck_tam: ['Phiếu chuyển kho tạm', 'Kho'], don_web: ['Đơn web', 'Bán hàng'], viec_can_lam: ['Việc cần làm', 'Hệ thống'], phieu_huy: ['Phiếu xuất hủy', 'Kho'], phieu_nhap_san: ['Phiếu nhập kho', 'Kho'], moc_hang_hong: ['Mốc hàng hỏng', 'Kho'],
   don_dat_hang: ['Đơn đặt hàng', 'Đặt hàng'], don_dat_hang_gia: ['Giá / thanh toán đơn đặt hàng', 'Đặt hàng'], nha_cung_cap: ['Nhà cung cấp', 'Đặt hàng'],
   so_quy: ['Phiếu thu / chi', 'Sổ quỹ'], ket_ca: ['Kết ca', 'Sổ quỹ'], phieu_dung_nb: ['Phiếu xuất dùng nội bộ', 'Kho'],
   don_ban_le: ['Đơn bán lẻ', 'Bán hàng'], phieu_tra_hang: ['Phiếu trả hàng', 'Bán hàng'], lenh_in: ['Lệnh in', 'Bán hàng'],
@@ -3100,6 +3100,195 @@ if (!LA_BAN_DEMO) {
   document.head.appendChild(st);
 }
 
+const VIEC_TD_GOC = document.title;
+// ===== VIỆC CẦN LÀM (chỉ Admin) =====
+// Các tác vụ kiểm tra tự động (Kiểm tra sàn, Kiểm ảnh, ...) ghi việc vào đây qua window.viecGhi(nguon, ds).
+// Mỗi việc có "khoa" cố định -> id cố định: chạy lại không tạo trùng, việc đã Xong / Bỏ qua thì không nhắc lại.
+const VIEC_NGUON = { san: 'Sàn TMĐT', kiemanh: 'Kiểm ảnh' };
+const VIEC_MUC = { gap: { ten: 'Gấp', mau: '#DC2626', nen: '#FEE2E2', so: 0 }, cao: { ten: 'Quan trọng', mau: '#B45309', nen: '#FEF3C7', so: 1 }, thuong: { ten: 'Thường', mau: '#475569', nen: '#F1F5F9', so: 2 } };
+let viecMo = [], viecXong = [], viecUnsub = [], viecUid = null, viecDaTai = false;
+let viecLoc = { nguon: '', tt: 'mo', tim: '' }, viecMoRong = new Set();
+function viecLaAdmin() { return currentUserData?.role === 'admin'; }
+function viecMs(v) { if (!v) return 0; if (v.toMillis) return v.toMillis(); const t = typeof v === 'number' ? v : Date.parse(v); return isNaN(t) ? 0 : t; }
+function viecBatNghe() {
+  if (!viecLaAdmin() || !currentUser) return;
+  if (viecUnsub.length && viecUid === currentUser.uid) return;
+  viecUnsub.forEach(f => f()); viecUnsub = []; viecUid = currentUser.uid;
+  const loi = (e) => console.warn('viec_can_lam:', e.message);
+  viecUnsub.push(onSnapshot(query(collection(db, 'viec_can_lam'), where('trangThai', '==', 'mo')), (snap) => {
+    viecMo = snap.docs.map(d => ({ id: d.id, ...d.data() })); viecDaTai = true; viecCapNhatDem();
+    if (activeModule === 'viec') veViec();
+  }, loi));
+  viecUnsub.push(onSnapshot(query(collection(db, 'viec_can_lam'), orderBy('xongLuc', 'desc'), limit(150)), (snap) => {
+    viecXong = snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(x => x.trangThai !== 'mo');
+    if (activeModule === 'viec' && viecLoc.tt !== 'mo') veViec();
+  }, loi));
+}
+function viecDem() {
+  const bay = Date.now();
+  return { tong: viecMo.length, gap: viecMo.filter(x => x.mucDo === 'gap' || (viecMs(x.han) && viecMs(x.han) < bay)).length };
+}
+function viecNhan() {
+  const d = viecDem(); if (!d.tong) return '';
+  return ` <span class="viec-dem" style="display:inline-block;min-width:18px;padding:0 5px;border-radius:9px;font-size:11px;font-weight:800;line-height:18px;text-align:center;color:#fff;background:${d.gap ? '#DC2626' : '#F97316'}">${d.tong}</span>`;
+}
+function viecCapNhatDem() {
+  const nut = document.querySelector('.nhom-btn[href="#viec"]');
+  if (nut) { nut.querySelector('.viec-dem')?.remove(); const h = viecNhan(); if (h) nut.insertAdjacentHTML('beforeend', h); }
+  if (activeModule === 'viec') { const d = viecDem(); document.title = d.tong ? `(${d.tong}) Việc cần làm` : 'Việc cần làm'; }
+}
+function viecHan(x) {
+  const t = viecMs(x.han); if (!t) return '';
+  const con = t - Date.now(), gio = Math.round(Math.abs(con) / 3600000);
+  const ngay = new Date(t).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
+  if (con < 0) return `<span style="color:#DC2626;font-weight:700">Quá hạn ${gio >= 24 ? Math.round(gio / 24) + ' ngày' : gio + ' giờ'} (${ngay})</span>`;
+  return `<span style="color:${con < 86400000 ? '#DC2626' : 'var(--text2)'};font-weight:${con < 86400000 ? 700 : 400}">Hạn ${ngay} · còn ${gio >= 24 ? Math.round(gio / 24) + ' ngày' : Math.max(1, gio) + ' giờ'}</span>`;
+}
+function viecGio(v) { const t = viecMs(v); return t ? new Date(t).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : ''; }
+function renderViec() {
+  if (!viecLaAdmin()) return;
+  viecBatNghe(); veViec();
+  const d = viecDem(); document.title = d.tong ? `(${d.tong}) Việc cần làm` : 'Việc cần làm';
+}
+function veViec() {
+  const el = document.getElementById('viec-content'); if (!el) return;
+  if (!viecDaTai) { el.innerHTML = '<div class="loading">Đang tải...</div>'; return; }
+  const goc = viecLoc.tt === 'mo' ? viecMo : viecXong;
+  const nguons = [...new Set([...viecMo, ...viecXong].map(x => x.nguon).filter(Boolean))];
+  const demNguon = (n) => viecMo.filter(x => !n || x.nguon === n).length;
+  const tim = boDauTim(viecLoc.tim || '');
+  let ds = goc.filter(x => (!viecLoc.nguon || x.nguon === viecLoc.nguon)
+    && (!tim || tim.split(/\s+/).every(t => boDauTim(`${x.tieuDe} ${x.chiTiet || ''} ${[].concat(x.ma || []).join(' ')} ${x.ghiChu || ''}`).includes(t))));
+  if (viecLoc.tt === 'mo') {
+    const bay = Date.now();
+    ds.sort((a, b) => {
+      const qa = viecMs(a.han) && viecMs(a.han) < bay ? -1 : (VIEC_MUC[a.mucDo] || VIEC_MUC.thuong).so;
+      const qb = viecMs(b.han) && viecMs(b.han) < bay ? -1 : (VIEC_MUC[b.mucDo] || VIEC_MUC.thuong).so;
+      return (qa - qb) || ((viecMs(a.han) || 9e15) - (viecMs(b.han) || 9e15)) || (viecMs(b.taoLuc) - viecMs(a.taoLuc));
+    });
+  }
+  const chip = (k, ten, so) => `<button class="btn-xs" style="${viecLoc.nguon === k ? 'background:var(--primary,#0B4F5C);color:#fff;border-color:transparent' : ''}" onclick="viecDatLoc('nguon','${k}')">${escHtml(ten)}${so ? ` (${so})` : ''}</button>`;
+  el.innerHTML = `<div style="max-width:900px;margin:0 auto">
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+      <h3 style="margin:0;font-size:18px;flex:1">Việc cần làm</h3>
+      <div style="display:flex;border:1px solid var(--border);border-radius:8px;overflow:hidden">
+        <button class="btn-xs" style="border:0;border-radius:0;${viecLoc.tt === 'mo' ? 'background:var(--primary,#0B4F5C);color:#fff' : ''}" onclick="viecDatLoc('tt','mo')">Còn mở (${viecMo.length})</button>
+        <button class="btn-xs" style="border:0;border-radius:0;${viecLoc.tt !== 'mo' ? 'background:var(--primary,#0B4F5C);color:#fff' : ''}" onclick="viecDatLoc('tt','xong')">Đã xong</button></div>
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">${chip('', 'Tất cả', demNguon(''))}${nguons.map(n => chip(n, VIEC_NGUON[n] || n, demNguon(n))).join('')}</div>
+    <input type="text" placeholder="Tìm theo nội dung, mã đơn, mã phiếu..." value="${escHtml(viecLoc.tim)}" oninput="viecLoc.tim=this.value;clearTimeout(window._viecHt);window._viecHt=setTimeout(()=>{veViec();const o=document.getElementById('viec-tim');if(o){o.focus();o.setSelectionRange(o.value.length,o.value.length)}},250)" id="viec-tim"
+      style="width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--border);border-radius:8px;font-size:14px;margin-bottom:10px">
+    ${ds.length ? ds.map(veTheViec).join('') : `<div style="text-align:center;color:var(--text2);padding:40px 0;font-size:14px">${viecLoc.tt === 'mo' ? '✅ Không còn việc nào — tác vụ kiểm tra sẽ thêm việc mới vào đây.' : 'Chưa có việc nào đã xong.'}</div>`}
+  </div>`;
+}
+function veTheViec(x) {
+  const m = VIEC_MUC[x.mucDo] || VIEC_MUC.thuong, mo = x.trangThai === 'mo';
+  const ct = String(x.chiTiet || ''), dai = ct.length > 280 && !viecMoRong.has(x.id);
+  const mas = [].concat(x.ma || []).filter(Boolean);
+  const lk = x.lienKet || {};
+  return `<div style="background:var(--card,#fff);border:1px solid ${mo && m.so === 0 ? '#FCA5A5' : 'var(--border)'};border-left:4px solid ${mo ? m.mau : '#94A3B8'};border-radius:10px;padding:10px 12px;margin-bottom:8px;${mo ? '' : 'opacity:.75'}">
+    <div style="display:flex;gap:10px;align-items:flex-start">
+      <input type="checkbox" ${mo ? '' : 'checked'} title="${mo ? 'Đánh dấu đã xong' : 'Mở lại'}" onchange="viecDoi('${x.id}', this.checked ? 'xong' : 'mo')" style="width:22px;height:22px;margin:2px 0 0;flex-shrink:0;cursor:pointer">
+      <div style="flex:1;min-width:0">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:11.5px;margin-bottom:3px">
+          <span style="background:${m.nen};color:${m.mau};font-weight:700;padding:1px 7px;border-radius:9px">${m.ten}</span>
+          <span style="background:var(--bg);padding:1px 7px;border-radius:9px;color:var(--text2)">${escHtml(x.tenNguon || VIEC_NGUON[x.nguon] || x.nguon || '')}${x.san ? ' · ' + escHtml(x.san) : ''}</span>
+          ${viecHan(x)}
+        </div>
+        <div style="font-weight:700;font-size:14.5px;${mo ? '' : 'text-decoration:line-through'}">${escHtml(x.tieuDe || '')}</div>
+        ${ct ? `<div style="font-size:13px;white-space:pre-line;margin-top:3px;color:var(--text1,#111)${dai ? ';max-height:5.6em;overflow:hidden' : ''}">${escHtml(ct)}</div>${dai ? `<button class="btn-xs" style="margin-top:3px" onclick="viecMoRong.add('${x.id}');veViec()">Xem thêm</button>` : ''}` : ''}
+        ${mas.length ? `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:5px">${mas.map(s => `<span onclick="navigator.clipboard?.writeText('${escHtml(s)}').then(()=>showToast('Đã chép ${escHtml(s)}'))" title="Bấm để chép" style="font-family:monospace;font-size:12px;background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:1px 6px;cursor:pointer">${escHtml(s)}</span>`).join('')}</div>` : ''}
+        ${x.nhapTraLoi ? `<div style="margin-top:6px;background:#F0F9FF;border:1px solid #BAE6FD;border-radius:8px;padding:6px 8px;font-size:13px"><div style="display:flex;justify-content:space-between;gap:6px;align-items:center;margin-bottom:2px"><b style="font-size:12px;color:#0369A1">Nháp trả lời</b><button class="btn-xs" onclick="viecChepNhap('${x.id}')">Chép</button></div><div style="white-space:pre-line">${escHtml(x.nhapTraLoi)}</div></div>` : ''}
+        ${x.ghiChu ? `<div style="font-size:12.5px;margin-top:5px;color:#7C2D12">📝 ${escHtml(x.ghiChu)}</div>` : ''}
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:7px">
+          ${lk.loai || lk.hash || lk.url ? `<button class="btn-xs" style="font-weight:700" onclick="viecMoLK('${x.id}')">Mở ↗</button>` : ''}
+          ${mo ? `<button class="btn-xs" onclick="viecDoi('${x.id}','boqua')">Bỏ qua</button>` : ''}
+          <button class="btn-xs" onclick="viecGhiChu('${x.id}')">Ghi chú</button>
+          <span style="font-size:11.5px;color:var(--text2);margin-left:auto">${mo ? `Thêm ${viecGio(x.taoLuc)}${(x.lanThay || 1) > 1 ? ` · thấy lại ${x.lanThay} lần, gần nhất ${viecGio(x.capNhatLuc)}` : ''}`
+            : `${x.trangThai === 'boqua' ? 'Bỏ qua' : 'Xong'} ${viecGio(x.xongLuc)}${x.tuDong ? ' (tác vụ tự đóng)' : ''}`}</span>
+        </div>
+      </div>
+    </div></div>`;
+}
+window.viecDatLoc = function(k, v) { viecLoc[k] = v; veViec(); };
+function viecTim(id) { return viecMo.find(x => x.id === id) || viecXong.find(x => x.id === id); }
+window.viecDoi = async function(id, tt) {
+  if (!viecLaAdmin()) return;
+  try {
+    await updateDoc(doc(db, 'viec_can_lam', id), tt === 'mo'
+      ? { trangThai: 'mo', xongLuc: null, tuDong: false }
+      : { trangThai: tt, xongLuc: serverTimestamp(), tuDong: false });
+    if (tt !== 'mo') showToast(tt === 'boqua' ? 'Đã bỏ qua' : 'Đã xong ✓');
+  } catch(e) { alert('Chưa lưu được: ' + e.message); veViec(); }
+};
+window.viecGhiChu = async function(id) {
+  const x = viecTim(id); if (!x) return;
+  const t = await hoiNhap('Ghi chú cho việc này:', x.ghiChu || '');
+  if (t === null || t === undefined || t === false) return;
+  try { await updateDoc(doc(db, 'viec_can_lam', id), { ghiChu: String(t).trim().slice(0, 500) }); } catch(e) { alert('Chưa lưu được: ' + e.message); }
+};
+window.viecChepNhap = function(id) { const x = viecTim(id); if (x?.nhapTraLoi) navigator.clipboard?.writeText(x.nhapTraLoi).then(() => showToast('Đã chép nháp trả lời')); };
+window.viecMoLK = function(id) {
+  const x = viecTim(id), lk = x?.lienKet || {}; if (!x) return;
+  if (lk.loai === 'donhoan' && lk.ma) { tbMoKN(lk.ma); return; }
+  if (lk.hash && /^#[a-z0-9_\/-]+$/i.test(lk.hash)) { try { history.replaceState(null, '', lk.hash); } catch(e) {} if (!moMucTheoDiaChi()) showToast('Không mở được mục này', true); return; }
+  if (lk.url && /^https:\/\/([a-z0-9-]+\.)*(shopee\.vn|tiktok\.com|lazada\.vn|cuaaquarium\.com|thuysinhcua\.com)(\/|$)/i.test(lk.url)) { window.open(lk.url, '_blank', 'noopener'); return; }
+  showToast('Việc này không có liên kết mở được', true);
+};
+// ---- API cho tác vụ tự động (chạy trong tab app đã đăng nhập Admin) ----
+async function viecIdTu(nguon, khoa) {
+  const b = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(`${nguon}|${khoa}`));
+  return `${nguon}_` + [...new Uint8Array(b)].slice(0, 10).map(x => x.toString(16).padStart(2, '0')).join('');
+}
+function viecChuan(nguon, it) {
+  const s = (v, n) => String(v ?? '').trim().slice(0, n);
+  const han = it.han ? viecMs(it.han) : 0;
+  const lk = it.lienKet && typeof it.lienKet === 'object' ? {
+    ...(it.lienKet.loai ? { loai: s(it.lienKet.loai, 30) } : {}), ...(it.lienKet.ma ? { ma: s(it.lienKet.ma, 60) } : {}),
+    ...(it.lienKet.hash ? { hash: s(it.lienKet.hash, 80) } : {}), ...(it.lienKet.url ? { url: s(it.lienKet.url, 500) } : {}) } : null;
+  return {
+    nguon, tenNguon: s(it.tenNguon || VIEC_NGUON[nguon] || nguon, 40), khoa: s(it.khoa, 300),
+    tieuDe: s(it.tieuDe, 200), chiTiet: s(it.chiTiet, 3000), mucDo: VIEC_MUC[it.mucDo] ? it.mucDo : 'thuong',
+    han: han ? new Date(han) : null, ma: [].concat(it.ma || []).map(x => s(x, 60)).filter(Boolean).slice(0, 10),
+    san: s(it.san, 30), nhapTraLoi: s(it.nhapTraLoi, 2000), lienKet: lk
+  };
+}
+// ds: [{ khoa, tieuDe, chiTiet?, mucDo?: 'gap'|'cao'|'thuong', han?, ma?, san?, nhapTraLoi?, lienKet?: {loai:'donhoan',ma} | {hash} | {url} }]
+window.viecGhi = async function(nguon, ds) {
+  if (!viecLaAdmin()) throw new Error('Chỉ Admin');
+  nguon = String(nguon || '').replace(/[^a-z0-9_]/gi, '').slice(0, 30); if (!nguon) throw new Error('Thiếu nguồn');
+  const kq = { moi: 0, capNhat: 0, daDongTruoc: [], loi: [] };
+  for (const it of (Array.isArray(ds) ? ds : []).slice(0, 200)) {
+    try {
+      const v = viecChuan(nguon, it || {});
+      if (!v.khoa || !v.tieuDe) { kq.loi.push('thiếu khoa/tieuDe'); continue; }
+      const id = await viecIdTu(nguon, v.khoa), ref = doc(db, 'viec_can_lam', id);
+      const sn = await getDoc(ref);
+      if (!sn.exists()) { await setDoc(ref, { ...v, trangThai: 'mo', taoLuc: serverTimestamp(), capNhatLuc: serverTimestamp(), lanThay: 1 }); kq.moi++; }
+      else if (sn.data().trangThai === 'mo') { const { khoa, nguon: _n, ...doi } = v; await updateDoc(ref, { ...doi, capNhatLuc: serverTimestamp(), lanThay: (Number(sn.data().lanThay) || 1) + 1 }); kq.capNhat++; }
+      else kq.daDongTruoc.push(v.khoa);
+    } catch(e) { kq.loi.push(e.message); }
+  }
+  return kq;
+};
+// Các việc còn mở của một nguồn — để tác vụ biết việc nào đã được giải quyết trên sàn mà tự đóng
+window.viecDangMo = async function(nguon) {
+  if (!viecLaAdmin()) throw new Error('Chỉ Admin');
+  const sn = await getDocs(query(collection(db, 'viec_can_lam'), where('trangThai', '==', 'mo')));
+  return sn.docs.map(d => d.data()).filter(x => x.nguon === nguon).map(x => ({ khoa: x.khoa, tieuDe: x.tieuDe, ma: x.ma || [], han: x.han?.toDate ? x.han.toDate().toISOString() : null }));
+};
+// Tác vụ tự đóng việc đã hết cần làm (VD yêu cầu trả hàng đã được xử lý trên sàn) — không đụng việc đã xong / bỏ qua
+window.viecDong = async function(nguon, khoas, lyDo) {
+  if (!viecLaAdmin()) throw new Error('Chỉ Admin');
+  let n = 0;
+  for (const k of [].concat(khoas || []).slice(0, 200)) {
+    const ref = doc(db, 'viec_can_lam', await viecIdTu(nguon, String(k).trim().slice(0, 300)));
+    const sn = await getDoc(ref);
+    if (sn.exists() && sn.data().trangThai === 'mo') { await updateDoc(ref, { trangThai: 'xong', tuDong: true, xongLuc: serverTimestamp(), ...(lyDo ? { ghiChu: String(lyDo).slice(0, 500) } : {}) }); n++; }
+  }
+  return { daDong: n };
+};
+
 // Tab -> quyền lớn. Tab không có trong bảng và không phải Admin thì không vào được.
 const ANH_XA_QUYEN_THEO_MOD = {
   checklist: 'checklist', nhap: 'nhap', xuat: 'xuat', lichca: 'lichca',
@@ -3121,6 +3310,7 @@ window.switchModule = function(mod) {
   }
   if (mod !== 'kiemkho' && activeModule === 'kiemkho' && typeof kkThoat === 'function') kkThoat();
   activeModule = mod;
+  if (mod !== 'viec' && /Việc cần làm$/.test(document.title)) document.title = VIEC_TD_GOC;
   if (typeof datTieuDeMan === 'function') datTieuDeMan(tieuDeTheoModule(mod));
   // Bán hàng: khóa cuộn cả trang, chỉ danh sách hàng cuộn
   document.documentElement.classList.toggle('khoa-cuon', mod === 'banhang');
@@ -3224,6 +3414,14 @@ window.switchModule = function(mod) {
     document.getElementById('panel-donweb-main').style.display = 'block';
     document.getElementById('sub-tab-bar').style.display = 'none';
     renderDonWeb();
+    return;
+  }
+  if (mod === 'viec') {
+    if (currentUserData?.role !== 'admin') { showToast('Chỉ Admin mới vào được mục này', true); return; }
+    document.querySelectorAll('.panel').forEach(p => p.style.display = 'none');
+    document.getElementById('panel-viec-main').style.display = 'block';
+    document.getElementById('sub-tab-bar').style.display = 'none';
+    renderViec();
     return;
   }
   if (mod === 'khuyenmai') {
@@ -22201,6 +22399,7 @@ const NHOM_MENU = [
     { key: 'khuyenmai', ten: 'Khuyến mãi',     chiAdmin: true,     moGi: () => switchModule('khuyenmai') },
     { key: 'checklist', ten: 'Checklist',      quyen: 'checklist', moGi: () => switchModule('checklist') }
   ]},
+  { key: 'viec', ten: 'Việc cần làm', moTrucTiep: true, chiAdmin: true, muc: [], moGi: () => switchModule('viec') },
   { key: 'santmdt', ten: 'Sàn TMĐT', muc: [
     { key: 'donhang',   ten: 'Đơn hàng',       quyen: 'tmdt_donhang',
       moGi: () => { switchModule('tmdt'); moManHinhTMDT('donhang', true); } },
@@ -22341,7 +22540,7 @@ function veMenuHaiCap() {
       const dangChon = n.key === nhomMenuDangChon;
       return `
       <a href="#${n.key}" class="nhom-btn ${dangChon ? 'active' : ''}" onclick="return moLienKetMenu(event, () => chonNhomMenu('${n.key}'))"
-        >${escHtml(n.ten)}${dangChon ? '<span class="mui-ten-xuong">▼</span>' : ''}</a>`;
+        >${escHtml(n.ten)}${n.key === 'viec' ? viecNhan() : ''}${dangChon ? '<span class="mui-ten-xuong">▼</span>' : ''}</a>`;
     }).join('');
   }
 
@@ -22704,6 +22903,7 @@ async function moModuleMacDinhTheoQuyen() {
   const quyen = await tinhQuyenModuleHienTai();
   const oVt = document.getElementById('user-role'); if (oVt) oVt.textContent = nhanVaiTro(currentUserData);
   apMauVaiTro();
+  if (currentUserData?.role === 'admin') { try { viecBatNghe(); } catch(e) { console.warn('viec:', e.message); } }
   const thuTuUuTien = [
     ['banhang','banhang'], ['quetdonggoi','quetdonggoi'], ['datcoc','datcoc'], ['ketca','ketca'], ['donbanle','donbanle'], ['khachhang','khachhang'], ['checklist','checklist'], ['nhap','nhap'],
     ['xuat','xuat'], ['dungnb','dungnb'], ['hanghoa','hanghoa'], ['nhaphang','nhaphang'], ['dathang','dathang'], ['lichca','lichca'], ['chamcong','chamcong'],
@@ -32968,7 +33168,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v871</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v872</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -33026,7 +33226,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v871</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v872</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -33076,7 +33276,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v871</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v872</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -33093,7 +33293,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v871</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v872</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
@@ -33375,6 +33575,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
       <div class="panel" id="panel-doisoat-main" style="display:none"><div id="doisoat-content"></div></div>
       <div class="panel" id="panel-kiemkho-main" style="display:none"><div id="kiemkho-content"></div></div>
       <div class="panel" id="panel-donweb-main" style="display:none"><div id="donweb-content"></div></div>
+      <div class="panel" id="panel-viec-main" style="display:none"><div id="viec-content"></div></div>
       <div class="panel" id="panel-khuyenmai-main" style="display:none">
         <div id="khuyenmai-content"></div>
       </div>
