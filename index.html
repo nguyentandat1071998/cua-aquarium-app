@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 875;
+  const APP_VERSION = 876;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -3100,6 +3100,196 @@ if (!LA_BAN_DEMO) {
   document.head.appendChild(st);
 }
 
+// ===== ĐĂNG WEB (chỉ Admin): quản lý "link sản phẩm" trên thuysinhcua.com như Shopee =====
+// Mỗi link lưu ở web_sp/{id} với loai = 'link': tên bán hàng, đường dẫn, mô tả, bộ ảnh, các phân loại (mã + tên phân loại).
+// Giá / tồn lấy từ mã hàng. Mã chưa nằm trong link nào thì web tự gộp theo nhóm cùng loại.
+let dgwLinks = null, dgwTab = 'link', dgwTim = '', dgwSua = null, dgwTimMa = '';
+const dgwAnhUrl = (id, nho) => String(id || '').startsWith('drv:') ? anhThumbUrl(id.slice(4), nho ? 200 : 800)
+  : `https://down-vn.img.susercontent.com/file/${encodeURIComponent(id)}${nho ? '_tn' : ''}`;
+function dgwSlug(s) {
+  let x = boDauTim(s || '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  if (x.length > 80) x = x.slice(0, 80).replace(/-[^-]*$/, '');
+  return x || 'san-pham';
+}
+async function dgwTai(epMoi) {
+  if (dgwLinks && !epMoi) return dgwLinks;
+  const sn = await getDocsFromServer(query(collection(db, 'web_sp'), where('loai', '==', 'link'))).catch(() => getDocs(query(collection(db, 'web_sp'), where('loai', '==', 'link'))));
+  dgwLinks = sn.docs.map(d => ({ id: d.id, ...d.data() }));
+  return dgwLinks;
+}
+function dgwEl() { return document.getElementById('dangweb-content'); }
+async function renderDangWeb() {
+  if (currentUserData?.role !== 'admin') return;
+  const el = dgwEl(); if (!el) return;
+  if (dgwSua) { veDgwSua(); return; }
+  if (!dgwLinks) { el.innerHTML = '<div class="loading">Đang tải...</div>'; try { await dgwTai(); } catch(e) { el.innerHTML = `<p style="color:#B91C1C">Không tải được: ${escHtml(e.message)}</p>`; return; } }
+  veDgwDs();
+}
+function dgwMaTrongLink() { const s = new Set(); (dgwLinks || []).filter(l => l.hien !== false).forEach(l => (l.bt || []).forEach(b => s.add(b.skuId))); return s; }
+function veDgwDs() {
+  const el = dgwEl(); if (!el) return;
+  const tim = boDauTim(dgwTim), co = dgwMaTrongLink();
+  const chuaDang = allSKUs.filter(s => !s.deleted && Number(s.gia) > 0 && s.banTrucTiep !== false && !co.has(s.id));
+  let html = `<div style="max-width:960px;margin:0 auto">
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+      <h3 style="margin:0;font-size:18px;flex:1">Đăng web <span style="font-size:12px;font-weight:400;color:var(--text2)">thuysinhcua.com</span></h3>
+      <button class="btn-g" style="margin:0;width:auto;padding:7px 14px" onclick="dgwTaoMoi()">+ Tạo link mới</button>
+      <button class="btn-xs" onclick="window.open('https://thuysinhcua.com/','_blank')">Mở web ↗</button>
+    </div>
+    <div style="display:flex;gap:6px;margin-bottom:8px">
+      <button class="btn-xs" style="${dgwTab === 'link' ? 'background:var(--primary,#0B4F5C);color:#fff' : ''}" onclick="dgwDatTab('link')">Link sản phẩm (${(dgwLinks || []).length})</button>
+      <button class="btn-xs" style="${dgwTab === 'chua' ? 'background:var(--primary,#0B4F5C);color:#fff' : ''}" onclick="dgwDatTab('chua')">Mã chưa đăng (${chuaDang.length})</button>
+    </div>
+    <input id="dgw-tim" type="text" placeholder="${dgwTab === 'link' ? 'Tìm link theo tên, mã hàng...' : 'Tìm mã theo tên, mã...'}" value="${escHtml(dgwTim)}"
+      oninput="dgwTim=this.value;clearTimeout(window._dgwHt);window._dgwHt=setTimeout(()=>{veDgwDs();const o=document.getElementById('dgw-tim');if(o){o.focus();o.setSelectionRange(o.value.length,o.value.length)}},250)"
+      style="width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--border);border-radius:8px;font-size:14px;margin-bottom:10px">`;
+  if (dgwTab === 'link') {
+    const ds = (dgwLinks || []).filter(l => !tim || tim.split(/\s+/).every(t => boDauTim(`${l.ten} ${(l.bt || []).map(b => { const s = allSKUs.find(x => x.id === b.skuId); return `${s?.sku || ''} ${s?.ten || ''} ${b.tt || ''}`; }).join(' ')}`).includes(t)))
+      .sort((a, b) => (a.hien === false) - (b.hien === false) || String(a.ten).localeCompare(String(b.ten), 'vi'));
+    html += ds.slice(0, 300).map(l => `<div onclick="dgwMo('${escHtml(l.id)}')" style="display:flex;gap:10px;align-items:center;background:var(--card,#fff);border:1px solid var(--border);border-radius:10px;padding:8px;margin-bottom:6px;cursor:pointer;${l.hien === false ? 'opacity:.6' : ''}">
+        ${l.anh?.[0] ? `<img loading="lazy" src="${dgwAnhUrl(l.anh[0], 1)}" style="width:52px;height:52px;object-fit:cover;border-radius:8px;flex-shrink:0">` : '<div style="width:52px;height:52px;border-radius:8px;background:var(--bg);flex-shrink:0"></div>'}
+        <div style="flex:1;min-width:0"><div style="font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(l.ten || '(chưa đặt tên)')}</div>
+          <div style="font-size:12px;color:var(--text2)">${(l.bt || []).length} phân loại · ${l.hien === false ? '<b style="color:#B45309">đang ẩn</b>' : 'đang hiện'}${l.nguon === 'shopee' ? ' · từ Shopee' : ''}${l.suaTay ? ' · đã sửa' : ''}</div></div>
+        <span style="color:var(--text2)">›</span></div>`).join('') || '<p style="color:var(--text2);text-align:center;padding:20px">Không có link nào.</p>';
+    if (ds.length > 300) html += `<p style="font-size:12px;color:var(--text2)">… còn ${ds.length - 300} link — gõ tìm để lọc.</p>`;
+  } else {
+    const ds = chuaDang.filter(s => !tim || tim.split(/\s+/).every(t => boDauTim(`${s.sku} ${s.ten}`).includes(t))).sort((a, b) => String(a.ten).localeCompare(String(b.ten), 'vi'));
+    html += `<div style="font-size:12.5px;color:var(--text2);margin-bottom:6px">Các mã này chưa nằm trong link nào — trên web vẫn tự hiện theo nhóm cùng loại (nếu đã bật hiện web). Bấm để tạo link mới từ mã, hoặc thêm vào link có sẵn.</div>`;
+    html += ds.slice(0, 300).map(s => `<div style="display:flex;gap:10px;align-items:center;background:var(--card,#fff);border:1px solid var(--border);border-radius:10px;padding:8px;margin-bottom:6px">
+        ${s.anhFileId ? `<img loading="lazy" src="${anhThumbUrl(s.anhFileId, 100)}" style="width:44px;height:44px;object-fit:cover;border-radius:8px;flex-shrink:0">` : '<div style="width:44px;height:44px;border-radius:8px;background:var(--bg);flex-shrink:0"></div>'}
+        <div style="flex:1;min-width:0"><div style="font-size:13.5px;font-weight:600">${escHtml(s.ten || '')}</div>
+          <div style="font-size:12px;color:var(--text2)">${escHtml(s.sku || '')} · ${fmt(Number(s.gia) || 0)}đ${s.webHien ? '' : ' · <b style="color:#B45309">chưa bật hiện web</b>'}</div></div>
+        <button class="btn-xs" onclick="dgwTaoTuMa('${escHtml(s.id)}')">Tạo link</button>
+        <button class="btn-xs" onclick="dgwThemVaoLink('${escHtml(s.id)}')">Thêm vào link…</button></div>`).join('') || '<p style="color:var(--text2);text-align:center;padding:20px">Mọi mã đều đã nằm trong link.</p>';
+  }
+  el.innerHTML = html + '</div>';
+}
+window.dgwDatTab = function(t) { dgwTab = t; dgwTim = ''; veDgwDs(); };
+window.dgwMo = function(id) { const l = (dgwLinks || []).find(x => x.id === id); if (!l) return; dgwSua = JSON.parse(JSON.stringify(l)); dgwSua._cu = id; dgwTimMa = ''; veDgwSua(); window.scrollTo(0, 0); };
+window.dgwTaoMoi = function(bt) { dgwSua = { id: 'L_m' + Date.now().toString(36), loai: 'link', ten: '', slug: '', moTa: '', anh: [], anhBt: {}, bt: bt || [], hien: true, nguon: 'app', _moi: true }; dgwTimMa = ''; veDgwSua(); window.scrollTo(0, 0); };
+window.dgwTaoTuMa = function(skuId) {
+  const s = allSKUs.find(x => x.id === skuId); if (!s) return;
+  const cung = s.nhomCL ? allSKUs.filter(x => x.nhomCL === s.nhomCL && !x.deleted && Number(x.gia) > 0) : [s];
+  dgwTaoMoi(cung.map(x => ({ skuId: x.id, tt: x.thuocTinh || (cung.length > 1 ? x.ten : '') })));
+  dgwSua.ten = s.tenChinh || s.ten || '';
+  if (s.anhFileId) dgwSua.anh = ['drv:' + s.anhFileId];
+  veDgwSua();
+};
+window.dgwThemVaoLink = async function(skuId) {
+  const s = allSKUs.find(x => x.id === skuId); if (!s) return;
+  const t = await hoiNhap(`Thêm "${s.ten}" vào link nào? Gõ vài chữ trong tên link:`, '');
+  if (!t) return;
+  const tim = boDauTim(t), ds = (dgwLinks || []).filter(l => tim.split(/\s+/).every(x => boDauTim(l.ten || '').includes(x)));
+  if (!ds.length) { showToast('Không thấy link nào khớp', true); return; }
+  if (ds.length > 1) { dgwTab = 'link'; dgwTim = t; veDgwDs(); showToast(`Có ${ds.length} link khớp — mở link cần thêm rồi dùng ô "Thêm mã"`); return; }
+  dgwMo(ds[0].id); dgwSua.bt.push({ skuId: s.id, tt: s.thuocTinh || s.ten || '' }); veDgwSua(); showToast('Đã thêm vào danh sách — bấm Lưu để áp dụng');
+};
+function veDgwSua() {
+  const el = dgwEl(), L = dgwSua; if (!el || !L) return;
+  const anh = L.anh || [];
+  el.innerHTML = `<div style="max-width:900px;margin:0 auto">
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px">
+      <button class="btn-xs" onclick="dgwThoat()">← Danh sách</button>
+      <b style="flex:1;font-size:16px">${L._moi ? 'Tạo link mới' : 'Sửa link'}</b>
+      ${!L._moi && L.slug ? `<button class="btn-xs" onclick="window.open('https://thuysinhcua.com/#/sp/${encodeURIComponent(L.slug)}','_blank')">Xem trên web ↗</button>` : ''}
+    </div>
+    <label style="font-size:13px;font-weight:600">Tên sản phẩm (hiện trên web & Google)</label>
+    <input id="dgw-ten" value="${escHtml(L.ten || '')}" oninput="dgwSua.ten=this.value" style="width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--border);border-radius:8px;font-size:14px;margin:4px 0 8px">
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+      <label style="font-size:13px;font-weight:600">Đường dẫn</label>
+      <span style="font-size:12px;color:var(--text2)">thuysinhcua.com/#/sp/</span>
+      <input id="dgw-slug" value="${escHtml(L.slug || '')}" placeholder="tự tạo từ tên" oninput="dgwSua.slug=this.value" style="flex:1;min-width:160px;padding:6px 8px;border:1px solid var(--border);border-radius:8px;font-size:13px">
+      <label style="display:flex;gap:6px;align-items:center;font-size:13.5px;cursor:pointer"><input type="checkbox" ${L.hien !== false ? 'checked' : ''} onchange="dgwSua.hien=this.checked" style="width:18px;height:18px"> Hiện trên web</label>
+    </div>
+    <div style="font-size:13px;font-weight:600;margin:8px 0 4px">Ảnh (${anh.length}) — ảnh đầu là ảnh bìa</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">${anh.map((a, i) => `<div style="position:relative;width:76px">
+        <img src="${dgwAnhUrl(a, 1)}" style="width:76px;height:76px;object-fit:cover;border-radius:8px;border:${i === 0 ? '2px solid var(--green)' : '1px solid var(--border)'}">
+        <div style="display:flex;justify-content:space-between;margin-top:2px">
+          <button class="btn-xs" style="padding:0 6px" ${i === 0 ? 'disabled' : ''} onclick="dgwAnhDoi(${i},-1)">←</button>
+          <button class="btn-xs" style="padding:0 6px" onclick="dgwAnhXoa(${i})">✕</button>
+          <button class="btn-xs" style="padding:0 6px" ${i === anh.length - 1 ? 'disabled' : ''} onclick="dgwAnhDoi(${i},1)">→</button></div></div>`).join('')}
+      <label style="width:76px;height:76px;border:1.5px dashed var(--border);border-radius:8px;display:flex;align-items:center;justify-content:center;text-align:center;font-size:12px;color:var(--text2);cursor:pointer">+ Thêm ảnh<input type="file" accept="image/*" multiple style="display:none" onchange="dgwThemAnh(this)"></label>
+    </div>
+    <div id="dgw-anh-tt" style="font-size:12px;color:var(--text2);min-height:1em;margin-bottom:6px"></div>
+    <div style="font-size:13px;font-weight:600;margin:10px 0 4px">Phân loại (${(L.bt || []).length}) — giá & tồn lấy từ mã hàng</div>
+    <div>${(L.bt || []).map((b, i) => { const s = allSKUs.find(x => x.id === b.skuId); const a = L.anhBt?.[b.skuId];
+      return `<div style="display:flex;gap:8px;align-items:center;border:1px solid var(--border);border-radius:8px;padding:6px;margin-bottom:5px;background:var(--card,#fff)${!s || s.deleted ? ';border-color:#FCA5A5' : ''}">
+        ${a ? `<img src="${dgwAnhUrl(a, 1)}" style="width:38px;height:38px;object-fit:cover;border-radius:6px;flex-shrink:0">` : s?.anhFileId ? `<img src="${anhThumbUrl(s.anhFileId, 80)}" style="width:38px;height:38px;object-fit:cover;border-radius:6px;flex-shrink:0">` : '<div style="width:38px;height:38px;border-radius:6px;background:var(--bg);flex-shrink:0"></div>'}
+        <div style="flex:1;min-width:0">
+          <input value="${escHtml(b.tt || '')}" placeholder="Tên phân loại (VD 30cm, Màu đỏ)" oninput="dgwSua.bt[${i}].tt=this.value" style="width:100%;box-sizing:border-box;padding:5px 7px;border:1px solid var(--border);border-radius:6px;font-size:13px">
+          <div style="font-size:11.5px;color:var(--text2);margin-top:2px">${s ? `${escHtml(s.sku)} · ${escHtml(s.ten || '')} · ${fmt(Number(s.gia) || 0)}đ${s.webHien ? '' : ' · <b style="color:#B45309">chưa bật web (Lưu sẽ bật)</b>'}` : '<b style="color:#B91C1C">Mã không còn trong danh mục</b>'}</div></div>
+        <button class="btn-xs" style="padding:2px 7px" ${i === 0 ? 'disabled' : ''} onclick="dgwBtDoi(${i},-1)">↑</button>
+        <button class="btn-xs" style="padding:2px 7px" ${i === L.bt.length - 1 ? 'disabled' : ''} onclick="dgwBtDoi(${i},1)">↓</button>
+        <button class="btn-xs danger" style="padding:2px 7px" onclick="dgwBtXoa(${i})">✕</button></div>`; }).join('')}</div>
+    <input id="dgw-tim-ma" placeholder="+ Thêm mã: gõ tên hoặc mã hàng..." value="${escHtml(dgwTimMa)}" oninput="dgwTimMa=this.value;dgwVeKqMa()" autocomplete="off"
+      style="width:100%;box-sizing:border-box;padding:7px 10px;border:1.5px solid #93C5FD;border-radius:8px;font-size:13.5px;margin-top:4px">
+    <div id="dgw-kq-ma"></div>
+    <div style="font-size:13px;font-weight:600;margin:12px 0 4px">Mô tả</div>
+    <textarea id="dgw-mota" rows="14" oninput="dgwSua.moTa=this.value" style="width:100%;box-sizing:border-box;font:inherit;font-size:14px;padding:8px;border:1px solid var(--border);border-radius:8px;resize:vertical">${escHtml(L.moTa || '')}</textarea>
+    <div style="display:flex;gap:8px;margin:12px 0 30px;flex-wrap:wrap">
+      <button class="btn-g" id="dgw-luu" style="margin:0;width:auto;padding:10px 22px" onclick="dgwLuu()">Lưu</button>
+      <button class="btn-xs" onclick="dgwThoat()">Hủy</button>
+      ${!L._moi ? `<button class="btn-xs danger" style="margin-left:auto" onclick="dgwXoa()">Xóa link</button>` : ''}
+    </div></div>`;
+  dgwVeKqMa();
+}
+window.dgwVeKqMa = function() {
+  const o = document.getElementById('dgw-kq-ma'); if (!o) return;
+  const tim = boDauTim(dgwTimMa || ''); if (!tim) { o.innerHTML = ''; return; }
+  const co = new Set((dgwSua.bt || []).map(b => b.skuId)), tus = tim.split(/\s+/).filter(Boolean);
+  const kq = allSKUs.filter(s => !s.deleted && !co.has(s.id) && tus.every(t => boDauTim(`${s.sku} ${s.ten}`).includes(t))).slice(0, 10);
+  o.innerHTML = kq.map(s => `<div onclick="dgwThemMa('${escHtml(s.id)}')" style="display:flex;gap:8px;align-items:center;padding:6px 4px;border-bottom:1px solid var(--border);cursor:pointer;font-size:13px">
+      <span style="flex:1;min-width:0">${escHtml(s.ten || '')}<span style="display:block;font-size:11.5px;color:var(--text2)">${escHtml(s.sku || '')} · ${fmt(Number(s.gia) || 0)}đ</span></span><b style="color:#1D4ED8">+</b></div>`).join('') || '<div style="font-size:12px;color:var(--text2);padding:4px">Không tìm thấy.</div>';
+};
+window.dgwThemMa = function(id) { const s = allSKUs.find(x => x.id === id); if (!s) return; dgwSua.bt.push({ skuId: s.id, tt: s.thuocTinh || s.ten || '' }); dgwTimMa = ''; veDgwSua(); document.getElementById('dgw-tim-ma')?.focus(); };
+window.dgwBtDoi = function(i, d) { const a = dgwSua.bt, j = i + d; if (j < 0 || j >= a.length) return; [a[i], a[j]] = [a[j], a[i]]; veDgwSua(); };
+window.dgwBtXoa = function(i) { dgwSua.bt.splice(i, 1); veDgwSua(); };
+window.dgwAnhDoi = function(i, d) { const a = dgwSua.anh, j = i + d; if (j < 0 || j >= a.length) return; [a[i], a[j]] = [a[j], a[i]]; veDgwSua(); };
+window.dgwAnhXoa = function(i) { dgwSua.anh.splice(i, 1); veDgwSua(); };
+window.dgwThemAnh = async function(inp) {
+  const files = [...(inp.files || [])]; if (!files.length) return;
+  const tt = document.getElementById('dgw-anh-tt');
+  for (let k = 0; k < files.length; k++) {
+    if (tt) tt.textContent = `Đang tải ảnh ${k + 1}/${files.length}...`;
+    try { const blob = await nenAnhSanPham(files[k], 1000, 0.82); const up = await uploadAnhSanPham(blob, dgwSua.ten || 'web'); dgwSua.anh = [...(dgwSua.anh || []), 'drv:' + up.fileId]; }
+    catch(e) { alert('Tải ảnh lỗi: ' + e.message); }
+  }
+  veDgwSua();
+};
+window.dgwThoat = function() { dgwSua = null; veDgwDs(); };
+window.dgwLuu = async function() {
+  const L = dgwSua; if (!L) return;
+  L.ten = String(L.ten || '').trim();
+  if (!L.ten) { showToast('Nhập tên sản phẩm', true); return; }
+  L.bt = (L.bt || []).filter(b => b.skuId);
+  if (!L.bt.length) { showToast('Thêm ít nhất 1 mã hàng', true); return; }
+  let slug = dgwSlug(String(L.slug || '').trim() || L.ten);
+  const dung = new Set((dgwLinks || []).filter(l => l.id !== L.id).map(l => l.slug));
+  if (dung.has(slug)) { let n = 2; while (dung.has(`${slug}-${n}`)) n++; slug = `${slug}-${n}`; }
+  const nut = document.getElementById('dgw-luu'); if (nut) nut.disabled = true;
+  try {
+    const giu = Object.fromEntries(Object.entries(L.anhBt || {}).filter(([k]) => L.bt.some(b => b.skuId === k)));
+    await setDoc(doc(db, 'web_sp', L.id), {
+      loai: 'link', ten: L.ten.slice(0, 200), slug, moTa: String(L.moTa || '').slice(0, 10000),
+      anh: (L.anh || []).slice(0, 15), anhBt: giu, bt: L.bt.map(b => ({ skuId: b.skuId, tt: String(b.tt || '').trim().slice(0, 80) })),
+      hien: L.hien !== false, nguon: L.nguon || 'app', suaTay: true, capNhatLuc: serverTimestamp(),
+      suaBoi: { uid: currentUser.uid, ten: currentUserData?.ten || '' }
+    }, { merge: true });
+    // Mã trong link đang hiện mà chưa bật web thì bật (để khách đặt được)
+    const canBat = L.hien !== false ? L.bt.map(b => allSKUs.find(s => s.id === b.skuId)).filter(s => s && !s.deleted && !s.webHien && Number(s.gia) > 0) : [];
+    for (const s of canBat) await updateDoc(doc(db, 'skus', s.id), { webHien: true });
+    await dgwTai(true);
+    dgwSua = null; veDgwDs();
+    showToast('Đã lưu link' + (canBat.length ? ` · bật hiện web ${canBat.length} mã` : '') + ' — web cập nhật sau khoảng 3–5 phút');
+  } catch(e) { alert('Chưa lưu được: ' + e.message); if (nut) nut.disabled = false; }
+};
+window.dgwXoa = async function() {
+  const L = dgwSua; if (!L || L._moi) return;
+  if (!await hoiXacNhan(`Xóa link "${L.ten}"?\n\nCác mã trong link vẫn giữ nguyên; trên web chúng sẽ tự gộp theo nhóm cùng loại. Không khôi phục lại được link này.`, { nutDongY: 'Xóa link' })) return;
+  try { await deleteDoc(doc(db, 'web_sp', L.id)); await dgwTai(true); dgwSua = null; veDgwDs(); showToast('Đã xóa link'); }
+  catch(e) { alert('Chưa xóa được: ' + e.message); }
+};
+
 const VIEC_TD_GOC = document.title;
 // ===== VIỆC CẦN LÀM (chỉ Admin) =====
 // Các tác vụ kiểm tra tự động (Kiểm tra sàn, Kiểm ảnh, ...) ghi việc vào đây qua window.viecGhi(nguon, ds).
@@ -3419,6 +3609,14 @@ window.switchModule = function(mod) {
     document.getElementById('panel-donweb-main').style.display = 'block';
     document.getElementById('sub-tab-bar').style.display = 'none';
     renderDonWeb();
+    return;
+  }
+  if (mod === 'dangweb') {
+    if (currentUserData?.role !== 'admin') { showToast('Chỉ Admin mới vào được mục này', true); return; }
+    document.querySelectorAll('.panel').forEach(p => p.style.display = 'none');
+    document.getElementById('panel-dangweb-main').style.display = 'block';
+    document.getElementById('sub-tab-bar').style.display = 'none';
+    renderDangWeb();
     return;
   }
   if (mod === 'viec') {
@@ -16892,6 +17090,15 @@ window.dwDoTien = async function(id, nut) {
 // Mô tả trên web thuysinhcua.com — lưu theo nhóm cùng loại (web_sp/{nhomCL}), mặc định lấy từ Shopee
 window.hhMoTaWeb = async function(id) {
   const s = allSKUs.find(x => x.id === id); if (!s || currentUserData?.role !== 'admin') return;
+  // Mã đã nằm trong "link sản phẩm" (Đăng web) -> sửa ở link đó
+  try {
+    const l = (await dgwTai(true)).find(x => (x.bt || []).some(b => b.skuId === id));
+    if (l) {
+      if (!await hoiXacNhan(`Mã này đang nằm trong link web "${l.ten}".\n\nMở mục Đăng web để sửa tên, mô tả, ảnh của link?`, { nutDongY: 'Mở Đăng web' })) return;
+      const md = document.getElementById('hh-sua-modal'); if (md) md.style.display = 'none';
+      switchModule('dangweb'); dgwMo(l.id); return;
+    }
+  } catch(e) { console.warn('dangweb:', e.message); }
   const g = s.nhomCL || s.id, soMa = s.nhomCL ? allSKUs.filter(x => x.nhomCL === s.nhomCL && !x.deleted).length : 1;
   let d = {};
   try { const sn = await getDoc(doc(db, 'web_sp', g)); d = sn.exists() ? sn.data() : {}; } catch(e) { alert('Không tải được mô tả: ' + e.message); return; }
@@ -22414,6 +22621,7 @@ const NHOM_MENU = [
     { key: 'datcoc',    ten: 'Đặt cọc',        quyen: 'datcoc',    moGi: () => switchModule('datcoc') },
     { key: 'ketca',     ten: 'Kết ca',         quyen: 'ketca',     moGi: () => switchModule('ketca') },
     { key: 'donweb',    ten: 'Đơn web',        quyen: 'donweb',    moGi: () => switchModule('donweb') },
+    { key: 'dangweb',   ten: 'Đăng web',       chiAdmin: true,     moGi: () => switchModule('dangweb') },
     { key: 'khuyenmai', ten: 'Khuyến mãi',     chiAdmin: true,     moGi: () => switchModule('khuyenmai') },
     { key: 'checklist', ten: 'Checklist',      quyen: 'checklist', moGi: () => switchModule('checklist') }
   ]},
@@ -33186,7 +33394,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v875</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v876</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -33244,7 +33452,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v875</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v876</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -33294,7 +33502,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v875</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v876</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -33311,7 +33519,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v875</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v876</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
@@ -33593,6 +33801,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
       <div class="panel" id="panel-doisoat-main" style="display:none"><div id="doisoat-content"></div></div>
       <div class="panel" id="panel-kiemkho-main" style="display:none"><div id="kiemkho-content"></div></div>
       <div class="panel" id="panel-donweb-main" style="display:none"><div id="donweb-content"></div></div>
+      <div class="panel" id="panel-dangweb-main" style="display:none"><div id="dangweb-content"></div></div>
       <div class="panel" id="panel-viec-main" style="display:none"><div id="viec-content"></div></div>
       <div class="panel" id="panel-khuyenmai-main" style="display:none">
         <div id="khuyenmai-content"></div>
