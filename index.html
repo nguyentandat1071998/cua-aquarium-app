@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 878;
+  const APP_VERSION = 879;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -297,7 +297,7 @@ const NK_API = {
   'kv-luu-hang-hoa': ['Hàng hóa: đồng bộ KiotViet', 'Kho'], 'kv-xoa-hang-hoa': ['Hàng hóa: xóa bên KiotViet', 'Kho'],
   'tao-hoa-don-ban-le': ['Bán hàng: tạo hóa đơn', 'Bán hàng'], 'huy-hoa-don': ['Hủy hóa đơn', 'Bán hàng'],
   'tra-hang': ['Duyệt phiếu trả hàng', 'Bán hàng'], 'tra-hoa-don-da-tra': ['Trả hàng hóa đơn', 'Bán hàng'],
-  'kh-luu': ['Lưu khách hàng', 'Khách hàng'], 'sq-thu-no': ['Thu nợ khách', 'Khách hàng'], 'sq-dieu-chinh-no': ['Điều chỉnh công nợ khách', 'Khách hàng'],
+  'kh-luu': ['Lưu khách hàng', 'Khách hàng'], 'sq-thu-no': ['Thu nợ khách', 'Khách hàng'], 'sq-thu-no-qr': ['Thu nợ khách (mã QR)', 'Khách hàng'], 'sq-dieu-chinh-no': ['Điều chỉnh công nợ khách', 'Khách hàng'],
   'tao-phieu-huy': ['Tạo phiếu xuất hủy', 'Kho'], 'sua-phieu-huy': ['Sửa / xóa phiếu xuất hủy', 'Kho'],
   'tao-phieu-chuyen': ['Tạo phiếu chuyển kho', 'Kho'], 'sua-phieu-chuyen': ['Sửa phiếu chuyển kho', 'Kho'], 'xoa-phieu-chuyen': ['Xóa phiếu chuyển kho', 'Kho'],
   'tao-phieu-nhap-san': ['Lưu phiếu nhập kho (KiotViet)', 'Kho'],
@@ -12431,6 +12431,7 @@ let khThuNoCach = 'tienmat';
 window.khMoThuNo = function() {
   const k = khDangXem; if (!k || !(k.no > 0)) return;
   if (!coQuyen('kh_thuno')) { showToast('Bạn không có quyền thu nợ', true); return; }
+  if (khQR && !khQR.xong && khQR.khachId === k.id) { khVeQRThuNo(); return; }
   khThuNoCach = 'tienmat';
   khVeThuNo(k.no);
 };
@@ -12443,10 +12444,15 @@ function khVeThuNo(soTien) {
     <input id="kh-tn-tien" inputmode="numeric" value="${fmt(soTien || k.no)}" oninput="this.value=this.value?fmt(sqTien(this.value)):''" style="width:100%;font-size:18px;font-weight:700;margin:4px 0 10px">
     <div style="display:flex;gap:6px;margin-bottom:10px">${chip('tienmat', 'Tiền mặt')}${chip('chuyenkhoan', 'Chuyển khoản')}</div>
     <input id="kh-tn-gc" maxlength="200" placeholder="Ghi chú (không bắt buộc)" style="width:100%">
-    <div style="font-size:12px;color:var(--text2);margin-top:8px;line-height:1.5">Tiền thu được trừ vào các hóa đơn còn nợ bên KiotViet (hóa đơn cũ trước) và ghi phiếu thu "Thu nợ khách" vào Sổ quỹ.</div>`,
+    <div style="font-size:12px;color:var(--text2);margin-top:8px;line-height:1.5">${khThuNoCach === 'chuyenkhoan'
+      ? 'Bấm <b>Tạo mã QR</b> cho khách quét. Tiền về, KiotViet tự trừ vào hóa đơn nợ cũ nhất và app tự ghi phiếu thu "Thu nợ khách" vào Sổ quỹ.<br>Khách đã chuyển khoản trước rồi? <a href="#" onclick="event.preventDefault();khXacNhanThuNo()" style="color:#2563EB">Ghi tay</a>'
+      : 'Tiền thu được trừ vào các hóa đơn còn nợ bên KiotViet (hóa đơn cũ trước) và ghi phiếu thu "Thu nợ khách" vào Sổ quỹ.'}</div>`,
     `<button class="btn-outline" style="flex:1" onclick="document.getElementById('kh-thu-no').style.display='none'">Đóng</button>
-     <button class="btn-g" id="kh-tn-nut" style="flex:2;margin:0;background:#16A34A" onclick="khXacNhanThuNo()">Xác nhận thu</button>`);
+     ${khThuNoCach === 'chuyenkhoan'
+       ? `<button class="btn-g" id="kh-tn-nut" style="flex:2;margin:0;background:#2563EB" onclick="khTaoQRThuNo()">📱 Tạo mã QR</button>`
+       : `<button class="btn-g" id="kh-tn-nut" style="flex:2;margin:0;background:#16A34A" onclick="khXacNhanThuNo()">Xác nhận thu</button>`}`);
   ddbCanhGiua('kh-thu-no');
+  document.getElementById('kh-thu-no').dataset.qr = '';
 }
 window.khXacNhanThuNo = async function() {
   const k = khDangXem; if (!k) return;
@@ -12469,6 +12475,86 @@ window.khXacNhanThuNo = async function() {
     alert('Không thu được nợ: ' + e.message);
     if (nut) { nut.disabled = false; nut.textContent = 'Xác nhận thu'; }
   }
+};
+
+// Thu nợ bằng mã QR: mã gắn với hóa đơn nợ CŨ NHẤT (KiotViet tự ghi phiếu thu vào hóa đơn khi tiền về).
+// Nợ nằm ở nhiều hóa đơn thì thu từng mã. App hỏi máy chủ mỗi 8 giây, tối đa 10 phút — đóng khung vẫn hỏi tiếp.
+let khQR = null, khQRHen = null;
+const khQRKhungMo = () => { const m = document.getElementById('kh-thu-no'); return !!m && m.style.display !== 'none' && m.dataset.qr === '1'; };
+function khDungQR() { if (khQRHen) { clearInterval(khQRHen); khQRHen = null; } }
+window.khTaoQRThuNo = async function() {
+  const k = khDangXem; if (!k) return;
+  const soTien = sqTien(document.getElementById('kh-tn-tien')?.value);
+  if (!soTien) { showToast('Nhập số tiền thu', true); return; }
+  if (soTien > k.no) { showToast(`Khách chỉ đang nợ ${fmt(k.no)}đ`, true); return; }
+  if (khQR && !khQR.xong) {
+    if (!await hoiXacNhan(`Mã QR ${fmt(khQR.soTien)}đ của ${khQR.ten} (${khQR.maHoaDon}) đang chờ khách chuyển.\n\nTạo mã mới? (mã cũ app sẽ không theo dõi nữa)`, { nutDongY: 'Tạo mã mới' })) return;
+    khDungQR();
+  }
+  const nut = document.getElementById('kh-tn-nut'); if (nut) { nut.disabled = true; nut.textContent = 'Đang tạo mã...'; }
+  try {
+    const kq = await sqGoi('sq-thu-no-qr', { lam: 'tao', khachId: k.id, soTien });
+    khQR = { khachId: k.id, ten: k.ten, ma: k.ma, maHoaDon: kq.maHoaDon, soTien: kq.soTien, truoc: kq.truoc, conLai: kq.conLai, anhQR: kq.anhQR, batDau: Date.now(), xong: false };
+    khVeQRThuNo();
+    khQRHen = setInterval(() => khKiemQRThuNo(), 8000);
+  } catch(e) {
+    alert('Không tạo được mã QR: ' + e.message);
+    if (nut) { nut.disabled = false; nut.textContent = '📱 Tạo mã QR'; }
+  }
+};
+function khVeQRThuNo(ttEp) {
+  const q = khQR; if (!q) return;
+  const tt = ttEp || (q.xong ? 'xong' : (Date.now() - q.batDau > 600000 ? 'het' : 'cho'));
+  const dong = `<button class="btn-outline" style="flex:1" onclick="document.getElementById('kh-thu-no').style.display='none'">Đóng</button>`;
+  ddbMoKhung('kh-thu-no', '📱 Thu nợ qua mã QR', `${escHtml(q.ten)} · ${escHtml(q.ma)}`, tt === 'xong' ? `
+    <div style="text-align:center;padding:16px 8px">
+      <div style="font-size:52px">✅</div>
+      <div style="font-size:20px;font-weight:700;color:var(--green);margin:8px 0">Đã nhận ${fmt(q.soTien)}đ</div>
+      <div style="font-size:13px;color:var(--text2);line-height:1.5">Đã trừ vào hóa đơn ${escHtml(q.maHoaDon)} và ghi phiếu thu "Thu nợ khách" vào Sổ quỹ${q.soQuy && q.soQuy !== true ? `<br><span style="color:var(--red)">⚠️ ${escHtml(q.soQuy)}</span>` : ''}</div>
+      ${q.conLai > 0 ? `<div style="background:#FEF3C7;border-radius:8px;padding:8px 10px;margin-top:12px;font-size:13px;color:#92400E">Còn ${fmt(q.conLai)}đ thuộc hóa đơn nợ khác — bấm "Tạo mã tiếp" để thu tiếp.</div>` : ''}
+    </div>` : `
+    <div style="text-align:center">
+      <div style="font-size:13px;color:var(--text2)">Khách quét mã để trả nợ</div>
+      <div style="font-size:26px;font-weight:700;color:var(--green);margin:4px 0 10px">${fmt(q.soTien)}đ</div>
+      <img src="${q.anhQR}" style="width:100%;max-width:260px;border-radius:10px;background:#fff">
+      <div style="font-size:11px;color:var(--text2);margin-top:6px">Hóa đơn nợ ${escHtml(q.maHoaDon)}</div>
+      ${q.conLai > 0 ? `<div style="font-size:12px;color:#92400E;margin-top:6px;line-height:1.4">Nợ nằm ở nhiều hóa đơn: mã này thu ${fmt(q.soTien)}đ, còn ${fmt(q.conLai)}đ thu bằng mã tiếp theo</div>` : ''}
+      <div class="bh-tt-ck cho" style="margin-top:12px;${tt === 'het' ? 'cursor:pointer' : ''}" ${tt === 'het' ? 'onclick="khKiemQRThuNo(true)"' : ''}>${tt === 'het' ? '⏱ Đã chờ 10 phút — chạm để kiểm tra lại' : '<span class="bh-cham-nhap-nhay"></span> Chờ khách chuyển khoản...'}</div>
+      ${tt === 'het' ? '' : '<div style="font-size:11.5px;color:var(--text2);margin-top:8px">Đóng khung này app vẫn tự kiểm tra tiếp, tiền về sẽ báo.</div>'}
+    </div>`,
+    tt === 'xong' && q.conLai > 0 ? dong + `<button class="btn-g" style="flex:2;margin:0;background:#2563EB" onclick="khQRTiep()">📱 Tạo mã tiếp (${fmt(q.conLai)}đ)</button>` : dong);
+  ddbCanhGiua('kh-thu-no');
+  document.getElementById('kh-thu-no').dataset.qr = '1';
+}
+window.khKiemQRThuNo = async function(tayBam) {
+  const q = khQR; if (!q || q.xong || q.dangKiem) return;
+  if (!tayBam && Date.now() - q.batDau > 600000) {
+    khDungQR();
+    if (khQRKhungMo()) khVeQRThuNo('het'); else showToast(`Mã QR thu nợ ${q.ten} chờ quá 10 phút — mở Thu nợ để kiểm tra lại`, true);
+    return;
+  }
+  q.dangKiem = true;
+  try {
+    const kq = await sqGoi('sq-thu-no-qr', { lam: 'kiem', khachId: q.khachId, maHoaDon: q.maHoaDon, truoc: q.truoc, soTien: q.soTien });
+    if (kq.daTra) {
+      q.xong = true; q.soQuy = kq.soQuy; khDungQR(); khNoCache = null;
+      try { bip(1800, 160); } catch(e) {}
+      if (navigator.vibrate) navigator.vibrate([100, 60, 100]);
+      if (khQRKhungMo()) khVeQRThuNo('xong'); else showToast(`✅ Đã nhận ${fmt(q.soTien)}đ trả nợ của ${q.ten}`);
+      if (khDangXem?.id === q.khachId) { try { await khXemChiTiet(q.khachId); } catch(e) {} if (khQRKhungMo()) khVeQRThuNo('xong'); }
+      if (khChiNo) khTai(0);
+    } else if (tayBam && khQRKhungMo()) { q.batDau = Date.now(); khVeQRThuNo('cho'); if (!khQRHen) khQRHen = setInterval(() => khKiemQRThuNo(), 8000); }
+  } catch(e) { if (tayBam) showToast('Chưa kiểm tra được: ' + e.message, true); }
+  finally { q.dangKiem = false; }
+};
+window.khQRTiep = function() {
+  const q = khQR; if (!q) return;
+  if (khDangXem?.id !== q.khachId) { showToast('Mở lại khách ' + q.ten + ' để thu tiếp', true); return; }
+  const con = Math.min(q.conLai, Number(khDangXem.no) || q.conLai);
+  khThuNoCach = 'chuyenkhoan';
+  khVeThuNo(con);
+  document.getElementById('kh-thu-no').dataset.qr = '';
+  khTaoQRThuNo();
 };
 
 async function goiKhachKV(action, body) {
@@ -33396,7 +33482,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v878</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v879</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -33454,7 +33540,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v878</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v879</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -33504,7 +33590,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v878</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v879</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -33521,7 +33607,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v878</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v879</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
