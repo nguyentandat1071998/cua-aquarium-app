@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 884;
+  const APP_VERSION = 885;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -265,7 +265,7 @@ html.co-ban-moi .app-header,html.co-ban-moi .mobile-sticky-top,html.co-ban-moi .
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged, createUserWithEmailAndPassword, updatePassword, reauthenticateWithCredential, EmailAuthProvider } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
-import { initializeFirestore, persistentLocalCache, persistentSingleTabManager, getPersistentCacheIndexManager, enablePersistentCacheIndexAutoCreation, getDocsFromServer, collection, addDoc as _addDoc, getDocs, doc, updateDoc as _updateDoc, deleteDoc as _deleteDoc, query, orderBy, where, limit, serverTimestamp, getDoc, setDoc as _setDoc, onSnapshot, runTransaction as _runTransaction, writeBatch as _writeBatch, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import { initializeFirestore, persistentLocalCache, persistentSingleTabManager, persistentMultipleTabManager, getDocsFromCache, Timestamp, getPersistentCacheIndexManager, enablePersistentCacheIndexAutoCreation, getDocsFromServer, collection, addDoc as _addDoc, getDocs, doc, updateDoc as _updateDoc, deleteDoc as _deleteDoc, query, orderBy, where, limit, serverTimestamp, getDoc, setDoc as _setDoc, onSnapshot, runTransaction as _runTransaction, writeBatch as _writeBatch, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
 // ===== LỊCH SỬ THAO TÁC: tự ghi mọi thay đổi dữ liệu + thao tác qua máy chủ =====
 // Mọi lệnh ghi Firestore đi qua các hàm bọc dưới đây; các thay đổi xảy ra liền nhau
@@ -359,15 +359,20 @@ function nkGhiSuKien(hanhDong, nhom = 'Tài khoản') {
   }).catch(() => {});
 }
 const nkDuong = (ref) => ref?.path || '';
-const addDoc = (ref, data) => _addDoc(ref, data).then(r => { nkGhiThaoTac('them', r.path, data); return r; });
-const setDoc = (ref, data, opt) => _setDoc(ref, data, opt).then(r => { nkGhiThaoTac(opt?.merge ? 'sua' : 'ghi', nkDuong(ref), data); return r; });
-const updateDoc = (ref, ...a) => _updateDoc(ref, ...a).then(r => { nkGhiThaoTac('sua', nkDuong(ref), typeof a[0] === 'object' ? a[0] : Object.fromEntries([[a[0], a[1]]])); return r; });
+// ===== Đóng dấu dbLuc (giờ máy chủ) khi ghi skus / ton_san / gia_von — app chỉ tải phần thay đổi dựa vào dấu này =====
+const DB_COL_DONG_BO = new Set(['skus', 'ton_san', 'gia_von']);
+const dbCanDau = (ref) => { const p = String(ref?.path || '').split('/'); return (p.length === 2 && DB_COL_DONG_BO.has(p[0])) || (p.length === 1 && DB_COL_DONG_BO.has(p[0])); };
+const dbDau = (ref, data) => (dbCanDau(ref) && data && typeof data === 'object' && !Array.isArray(data)) ? { ...data, dbLuc: serverTimestamp() } : data;
+const dbDauDoi = (ref, a) => !dbCanDau(ref) ? a : (typeof a[0] === 'object' && a[0] ? [dbDau(ref, a[0]), ...a.slice(1)] : [...a, 'dbLuc', serverTimestamp()]);
+const addDoc = (ref, data) => _addDoc(ref, dbDau(ref, data)).then(r => { nkGhiThaoTac('them', r.path, data); return r; });
+const setDoc = (ref, data, opt) => _setDoc(ref, dbDau(ref, data), opt).then(r => { nkGhiThaoTac(opt?.merge ? 'sua' : 'ghi', nkDuong(ref), data); return r; });
+const updateDoc = (ref, ...a) => _updateDoc(ref, ...dbDauDoi(ref, a)).then(r => { nkGhiThaoTac('sua', nkDuong(ref), typeof a[0] === 'object' ? a[0] : Object.fromEntries([[a[0], a[1]]])); return r; });
 const deleteDoc = (ref) => _deleteDoc(ref).then(r => { nkGhiThaoTac('xoa', nkDuong(ref)); return r; });
 const writeBatch = (d) => {
   const b = _writeBatch(d), ops = [];
   const set = b.set.bind(b), upd = b.update.bind(b), del = b.delete.bind(b), commit = b.commit.bind(b);
-  b.set = (r, x, o) => { ops.push([o?.merge ? 'sua' : 'ghi', nkDuong(r), x]); return set(r, x, o); };
-  b.update = (r, ...a) => { ops.push(['sua', nkDuong(r), typeof a[0] === 'object' ? a[0] : null]); return upd(r, ...a); };
+  b.set = (r, x, o) => { ops.push([o?.merge ? 'sua' : 'ghi', nkDuong(r), x]); return set(r, dbDau(r, x), o); };
+  b.update = (r, ...a) => { ops.push(['sua', nkDuong(r), typeof a[0] === 'object' ? a[0] : null]); return upd(r, ...dbDauDoi(r, a)); };
   b.delete = (r) => { ops.push(['xoa', nkDuong(r)]); return del(r); };
   b.commit = () => commit().then(x => { ops.forEach(o => nkGhiThaoTac(...o)); return x; });
   return b;
@@ -377,8 +382,8 @@ const runTransaction = (d, fn) => {
   return _runTransaction(d, (tx) => {
     ops = [];   // mỗi lần thử lại bắt đầu ghi lại từ đầu
     const set = tx.set.bind(tx), upd = tx.update.bind(tx), del = tx.delete.bind(tx);
-    tx.set = (r, x, o) => { ops.push([o?.merge ? 'sua' : 'ghi', nkDuong(r), x]); return set(r, x, o); };
-    tx.update = (r, ...a) => { ops.push(['sua', nkDuong(r), typeof a[0] === 'object' ? a[0] : null]); return upd(r, ...a); };
+    tx.set = (r, x, o) => { ops.push([o?.merge ? 'sua' : 'ghi', nkDuong(r), x]); return set(r, dbDau(r, x), o); };
+    tx.update = (r, ...a) => { ops.push(['sua', nkDuong(r), typeof a[0] === 'object' ? a[0] : null]); return upd(r, ...dbDauDoi(r, a)); };
     tx.delete = (r) => { ops.push(['xoa', nkDuong(r)]); return del(r); };
     return fn(tx);
   }).then(x => { ops.forEach(o => nkGhiThaoTac(...o)); return x; });
@@ -413,8 +418,10 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 // Bật lưu bộ nhớ đệm cục bộ (IndexedDB) — tải lại trang sẽ dùng dữ liệu đã lưu sẵn trên máy,
 // chỉ đồng bộ đúng phần thay đổi với server thay vì đọc lại toàn bộ collection mỗi lần, giảm mạnh lượt đọc Firestore
+// Nhiều tab dùng chung một bộ nhớ đệm (trước chỉ tab đầu tiên có, tab khác phải đọc lại hết). Dung lượng 200MB để
+// danh mục/tồn không bị dọn khỏi máy khi đơn sàn nhiều.
 const db = initializeFirestore(app, {
-  localCache: persistentLocalCache({ tabManager: persistentSingleTabManager() })
+  localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager(), cacheSizeBytes: 200 * 1024 * 1024 })
 });
 // Bộ nhớ đệm trên máy giữ hàng nghìn đơn sàn: không có chỉ mục thì mỗi lần tìm (VD quét đóng gói) máy phải
 // lục hết từng đơn -> điện thoại chậm vài giây. Cho Firestore tự tạo chỉ mục cục bộ cho các truy vấn hay dùng.
@@ -20835,6 +20842,87 @@ function layTon(sku, maKho = 'san') {
 }
 function layDatHangSan(sku) { return Math.max(0, Number(tonSanMap.get(sku?.id)?.soLuongDatHang) || 0); }
 
+// ===== ĐỒNG BỘ PHẦN THAY ĐỔI (skus / ton_san / gia_von) =====
+// Mỗi tài liệu có dbLuc = giờ máy chủ lúc ghi (app + máy chủ tự đóng dấu). App giữ sẵn dữ liệu trong bộ nhớ đệm trên máy,
+// mở lên lấy từ máy rồi chỉ nghe những tài liệu có dbLuc >= mốc lần trước: máy chủ đẩy về đúng mã thay đổi,
+// không đọc lại cả danh mục mỗi lần mở / mở lại máy sau 30 phút. Mỗi 20 giờ đọc đủ một lần (dọn mã xóa hẳn, bắt lần ghi sót dấu).
+const DB_DAY_DU_MOI = 20 * 3600000;
+const dbKhoaMoc = (ten) => `dbmoc_v1_${currentUser?.uid || 'x'}_${ten}`;
+function dbDocMoc(ten) { try { return JSON.parse(localStorage.getItem(dbKhoaMoc(ten)) || 'null') || {}; } catch(e) { return {}; } }
+function dbGhiMoc(ten, m) { try { localStorage.setItem(dbKhoaMoc(ten), JSON.stringify(m)); } catch(e) {} }
+const dbMs = (x) => (x?.dbLuc?.toMillis ? x.dbLuc.toMillis() : 0);
+const dbTu = (ms) => Timestamp.fromMillis(Math.max(0, (ms || 0) - 2000));   // lùi 2 giây cho chắc
+// Lấy dữ liệu từ máy nếu còn mới và đủ (không bị dọn bớt), không thì null
+async function dbLayTuMay(ten, taoQuery) {
+  const moc = dbDocMoc(ten);
+  if (!moc.du || !moc.ts || Date.now() - moc.du > DB_DAY_DU_MOI) return null;
+  try {
+    const c = await getDocsFromCache(taoQuery([]));
+    if (!c.size || c.size < Math.floor((moc.n || 0) * 0.98)) return null;
+    const bang = new Map(); c.docs.forEach(d => bang.set(d.id, d.data())); return bang;
+  } catch(e) { return null; }
+}
+async function dbDocDu(ten, taoQuery) {
+  const snap = await getDocsFromServer(taoQuery([]));
+  const bang = new Map(); let ts = 0;
+  snap.docs.forEach(d => { const x = d.data(); bang.set(d.id, x); ts = Math.max(ts, dbMs(x)); });
+  dbGhiMoc(ten, { ts: ts || (Date.now() - 60000), du: Date.now(), n: bang.size });
+  return bang;
+}
+function dbCapMoc(ten, bang, them) {
+  const moc = dbDocMoc(ten); let ts = moc.ts || 0;
+  (them || []).forEach(x => { ts = Math.max(ts, dbMs(x)); });
+  dbGhiMoc(ten, { ...moc, ts, n: bang.size });
+}
+// Nạp rồi nghe tiếp. khiCo(bang) gọi mỗi khi dữ liệu đổi. Trả về hàm hủy.
+function dongBoTheoDoi(ten, taoQuery, khiCo, khiLoi) {
+  let bang = new Map(), huy = null, daHuy = false, anLuc = 0;
+  const nghe = () => {
+    if (daHuy) return;
+    if (huy) { huy(); huy = null; }
+    huy = onSnapshot(taoQuery([where('dbLuc', '>=', dbTu(dbDocMoc(ten).ts))]), (snap) => {
+      const ds = snap.docChanges(); if (!ds.length) return;
+      const moi = [];
+      ds.forEach(ch => { if (ch.type === 'removed') bang.delete(ch.doc.id); else { const x = ch.doc.data(); bang.set(ch.doc.id, x); moi.push(x); } });
+      dbCapMoc(ten, bang, moi);
+      khiCo(bang);
+    }, (e) => {
+      // Lỗi (VD chưa có chỉ mục): quay về cách cũ — nghe cả danh sách
+      console.warn('[đồng bộ ' + ten + '] chuyển về nghe đủ:', e.message);
+      if (daHuy) return;
+      huy = onSnapshot(taoQuery([]), (snap) => { bang = new Map(snap.docs.map(d => [d.id, d.data()])); khiCo(bang); }, (e2) => khiLoi?.(e2));
+    });
+  };
+  (async () => {
+    try {
+      const tuMay = await dbLayTuMay(ten, taoQuery);
+      if (daHuy) return;
+      bang = tuMay || await dbDocDu(ten, taoQuery);
+      if (daHuy) return;
+      khiCo(bang);
+      nghe();
+    } catch(e) { console.warn('[đồng bộ ' + ten + '] lỗi nạp:', e.message); khiLoi?.(e); }
+  })();
+  // Khóa máy / ẩn app lâu rồi mở lại: nghe lại từ mốc mới (Firestore chỉ đẩy phần đổi trong lúc vắng); quá 20 giờ thì đọc đủ
+  const khiAnHien = async () => {
+    if (document.hidden) { anLuc = Date.now(); return; }
+    if (!anLuc || Date.now() - anLuc < 20 * 60000 || daHuy) { anLuc = 0; return; }
+    anLuc = 0;
+    try { if (Date.now() - (dbDocMoc(ten).du || 0) > DB_DAY_DU_MOI) { bang = await dbDocDu(ten, taoQuery); khiCo(bang); } nghe(); } catch(e) {}
+  };
+  document.addEventListener('visibilitychange', khiAnHien);
+  return () => { daHuy = true; if (huy) huy(); huy = null; document.removeEventListener('visibilitychange', khiAnHien); };
+}
+// Đọc một lần (giá vốn): từ máy + phần đổi, hoặc đọc đủ
+async function dongBoMotLan(ten, taoQuery) {
+  const tuMay = await dbLayTuMay(ten, taoQuery);
+  if (!tuMay) return dbDocDu(ten, taoQuery);
+  const s2 = await getDocsFromServer(taoQuery([where('dbLuc', '>=', dbTu(dbDocMoc(ten).ts))]));
+  const moi = []; s2.docs.forEach(d => { const x = d.data(); tuMay.set(d.id, x); moi.push(x); });
+  dbCapMoc(ten, tuMay, moi);
+  return tuMay;
+}
+
 // ===== TỒN KHO SÀN (ton_san/{id SKU}) =====
 // Tách khỏi skus để chỉ người có quyền xem kho Sàn mới nhận được số này (Firestore rules chặn
 // theo từng tài liệu, không chặn theo từng trường). Người khác vẫn trừ/cộng được khi chuyển kho
@@ -20846,8 +20934,8 @@ const KHOA_DOC_TON_SAN = ['hh_kho_san', 'tmdt_donhang', 'tmdt_hoantra', 'quetdon
 function capNhatTheoDoiTonSan() {
   const duocDoc = KHOA_DOC_TON_SAN.some(k => coQuyen(k));
   if (duocDoc && !tonSanUnsub) {
-    tonSanUnsub = onSnapshot(collection(db, 'ton_san'), (snap) => {
-      tonSanMap = new Map(snap.docs.map(d => [d.id, d.data()]));
+    tonSanUnsub = dongBoTheoDoi('ton_san', (w) => query(collection(db, 'ton_san'), ...w), (bang) => {
+      tonSanMap = new Map(bang);
       if (typeof kkTonDoi === 'function') kkTonDoi();
       if (document.getElementById('hanghoa-list') && typeof dangThaoTacHangHoa === 'function' && !dangThaoTacHangHoa()) renderHangHoaList();
     }, (e) => console.warn('[tồn Sàn] không đọc được:', e.message));
@@ -20857,8 +20945,8 @@ function capNhatTheoDoiTonSan() {
   // Không xem được cả Kho Online nhưng bán hàng: chỉ nghe các mã kho chung (rules cho đọc riêng các mã này)
   const canKhoChung = !duocDoc && ['banhang', 'datcoc', 'kiemkho', 'kk_duyet'].some(k => coQuyen(k));
   if (canKhoChung && !tonKhoChungUnsub) {
-    tonKhoChungUnsub = onSnapshot(query(collection(db, 'ton_san'), where('khoChung', '==', true)), (snap) => {
-      snap.docs.forEach(d => tonSanMap.set(d.id, d.data()));
+    tonKhoChungUnsub = dongBoTheoDoi('ton_san_kc', (w) => query(collection(db, 'ton_san'), where('khoChung', '==', true), ...w), (bang) => {
+      bang.forEach((x, id) => tonSanMap.set(id, x));
       if (typeof kkTonDoi === 'function') kkTonDoi();
     }, (e) => console.warn('[tồn kho chung] không đọc được:', e.message));
   } else if (!canKhoChung && tonKhoChungUnsub) { tonKhoChungUnsub(); tonKhoChungUnsub = null; }
@@ -22369,7 +22457,9 @@ window.xoaHangHoa = async function(id) {
 
 // TIẾT KIỆM LƯỢT ĐỌC: danh mục hàng đã có trình nghe thời gian thực (batDauTheoDoiSKU) giữ allSKUs luôn mới,
 // nên khi đang nghe thì KHÔNG đọc lại cả danh mục (mỗi lần ~1.500 mã + 1.500 giá vốn). Chỉ đọc khi chưa nghe.
+let skusDaCo = null;
 async function loadSKUs(epDocLai = false) {
+  if (!epDocLai && skusUnsub && !allSKUs.length) await new Promise(r => { skusDaCo = r; setTimeout(r, 15000); });
   if (!epDocLai && skusUnsub && allSKUs.length) { apGiaVonTuBoNho(); if (!daNapGiaVon) await napGiaVon(); return; }
   const snap = await getDocs(collection(db, 'skus'));
   allSKUs = snap.docs.map(d => ({ ...d.data(), id: d.id })).filter(s => !s.deleted);
@@ -22419,7 +22509,8 @@ function apGiaVonTuBoNho() {
 async function napGiaVon() {
   try {
     daNapGiaVon = true;   // đánh dấu trước: không đủ quyền thì cũng không thử lại liên tục
-    const snap = await getDocs(collection(db, 'gia_von'));
+    const bangGV = await dongBoMotLan('gia_von', (w) => query(collection(db, 'gia_von'), ...w));
+    const snap = { docs: [...bangGV].map(([id, x]) => ({ id, data: () => x })) };
     // Dựng bảng tra chịu được ba kiểu lệch thường gặp:
     //   - mã tài liệu khác trường sku (bản ghi cũ dùng id tự sinh)
     //   - khác hoa/thường
@@ -23442,12 +23533,13 @@ function batDauTheoDoiSKU() {
     return;
   }
   if (skusUnsub) return; // đã theo dõi rồi, tránh gắn trùng
-  skusUnsub = onSnapshot(collection(db, 'skus'), async (snap) => {
+  skusUnsub = dongBoTheoDoi('skus', (w) => query(collection(db, 'skus'), ...w), async (bang) => {
     // Giá vốn nằm ở collection riêng nên KHÔNG có trong snapshot này.
     // Giữ lại giá vốn đang có trong bộ nhớ, nếu không mỗi lần dữ liệu SKU thay đổi
     // là giá vốn biến mất khỏi giao diện.
     const giaVonCu = new Map(allSKUs.filter(s => s.giaVon).map(s => [String(s.sku || s.id), s.giaVon]));
-    allSKUs = snap.docs.map(d => ({ ...d.data(), id: d.id })).filter(s => !s.deleted);
+    allSKUs = [...bang].map(([id, x]) => ({ ...x, id })).filter(s => !s.deleted);
+    skusDaCo?.(); skusDaCo = null;
     allSKUs.forEach(s => {
       const gt = giaVonCu.get(String(s.sku)) ?? giaVonCu.get(String(s.id));
       if (gt != null) s.giaVon = gt;
@@ -33506,7 +33598,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v884</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v885</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -33564,7 +33656,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v884</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v885</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -33614,7 +33706,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v884</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v885</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -33631,7 +33723,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v884</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v885</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
