@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 888;
+  const APP_VERSION = 889;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -27194,7 +27194,7 @@ function kkVeDs() {
       <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
         <b style="font-size:14.5px;display:flex;align-items:center;gap:8px">${dangChon ? `<input type="checkbox" ${daTick ? 'checked' : ''} style="width:20px;height:20px;margin:0;pointer-events:none;accent-color:#2563EB">` : ''}${escHtml(p.ma || '')}</b>
         <span style="font-size:11.5px;font-weight:700;color:${mau};background:${nen};padding:2px 9px;border-radius:10px">${tt}</span></div>
-      <div style="font-size:12.5px;color:var(--text2);margin-top:3px">${kkTenKho(p.kho)} · ${escHtml((p.nhom || []).map(n => n.split(' > ').pop()).join(', ') || p.tieuDe || 'Chọn mã')}${p.buocAnh ? ' · <b style="color:#1D4ED8">📷 Buộc ảnh</b>' : ''}</div>
+      <div style="font-size:12.5px;color:var(--text2);margin-top:3px">${kkTenKho(p.kho)} · ${escHtml((p.nhom || []).map(n => n.split(' > ').pop()).join(', ') || p.tieuDe || 'Chọn mã')}${p.buocAnh ? ' · <b style="color:#1D4ED8">📷 Buộc ảnh</b>' : ''}${p.tuDong ? ' · <b style="color:#7C3AED">🤖 Tự động</b>' : ''}</div>
       <div style="display:flex;align-items:center;gap:8px;margin-top:6px">
         <div style="flex:1;height:6px;background:var(--bg);border-radius:3px;overflow:hidden"><div style="height:100%;width:${t.tong ? Math.round(t.da * 100 / t.tong) : 0}%;background:${t.da === t.tong && t.tong ? '#16A34A' : mau}"></div></div>
         <span style="font-size:13px;white-space:nowrap;${t.da === t.tong && t.tong ? 'color:#15803D;' : ''}">${t.da === t.tong && t.tong ? '✓ ' : ''}Đã kiểm <b>${t.da}/${t.tong}</b>${t.lech ? ` · <b style="color:#B45309">lệch ${t.lech}</b>` : ''}</span></div>
@@ -27213,7 +27213,7 @@ function kkVeDs() {
         <button class="btn-outline" style="width:auto;margin:0;padding:7px 12px" onclick="kkTatChon()">Thôi</button>
         <button class="btn-g" style="width:auto;margin:0;padding:7px 14px;background:#DC2626${nChon ? '' : ';opacity:.5'}" ${nChon ? '' : 'disabled'} onclick="kkXoaDaChon(this)">🗑 Xóa khỏi danh sách${nChon ? ` (${nChon})` : ''}</button></div>`;
   el.innerHTML = `<div style="max-width:760px;margin:0 auto">
-    ${kkDuocTao() && !kkChon ? `<button class="btn-g" style="width:100%;margin:0 0 10px;padding:12px;font-size:15px" onclick="kkMoTao()">+ Tạo phiếu kiểm kho</button>` : ''}
+    ${!kkChon && (kkDuocTao() || kkDuocDuyet()) ? `<div style="display:flex;gap:8px;margin:0 0 10px">${kkDuocTao() ? `<button class="btn-g" style="flex:1;margin:0;padding:12px;font-size:15px" onclick="kkMoTao()">+ Tạo phiếu kiểm kho</button>` : ''}${kkDuocDuyet() ? `<button class="btn-outline" style="flex:0 0 auto;width:auto;margin:0;padding:12px 14px;font-size:14px;${kkDuocTao() ? '' : 'flex:1'}" onclick="kkMoTuDong()">⚙ Tự động</button>` : ''}</div>` : ''}
     <div style="display:flex;gap:4px;border-bottom:1px solid var(--border);margin-bottom:10px">${tab('dang', 'Đang kiểm', dang.length)}${tab('xong', 'Đã hoàn thành', 0)}</div>
     ${thanhChon}
     ${kkDsLoi ? `<p class="info-note" style="color:#B91C1C">Không tải được: ${escHtml(loiDeHieu(kkDsLoi))}</p>` : ''}
@@ -27438,6 +27438,102 @@ async function kkTaoTuDs(ids, kho, nhom, tieuDe) {
   } catch(e) { alert('Không tạo được phiếu: ' + loiDeHieu(e.message)); if (nut) { nut.disabled = false; nut.textContent = 'Tạo phiếu'; } }
 }
 
+// ===== KIỂM KHO TỰ ĐỘNG: quy tắc tạo phiếu mỗi ngày (máy chủ tự tạo theo giờ đã đặt) =====
+let kkTD = null;
+const KKTD_TEN = { anh: '📷 Kiểm + chụp ảnh', khongAnh: '✓ Kiểm, không cần ảnh', bo: '✕ Không kiểm' };
+const kkTDPath = (s) => nhomCuoiCuaSku(s) || 'Chưa có nhóm';
+function kkTDKeThua(path) { let best = '', v = ''; for (const [k, x] of Object.entries(kkTD.nhom)) if (path !== k && path.startsWith(k + ' > ') && k.length > best.length) { best = k; v = x; } return v || 'anh'; }
+function kkTDCheDo(id, path) { const m = kkTD.ma[id]; if (m) return m; let best = '', v = ''; for (const [k, x] of Object.entries(kkTD.nhom)) if ((path === k || path.startsWith(k + ' > ')) && k.length > best.length) { best = k; v = x; } return v || 'anh'; }
+window.kkMoTuDong = async function() {
+  showToast('Đang tải quy tắc...');
+  try {
+    const kq = await goiWorkerAdmin('kk-td-doc', {});
+    if (!kq.success) throw new Error(kq.error || 'Lỗi');
+    const c = kq.cfg || {};
+    kkTD = { bat: c.bat === true, gio: Number(c.gio) || 14, soNhomMin: Number(c.soNhomMin) || 1, soNhomMax: Number(c.soNhomMax) || 2, toiDaMa: Number(c.toiDaMa) || 40, buocAnh: c.buocAnh !== false,
+      nhom: { ...(c.nhom || {}) }, ma: { ...(c.ma || {}) }, phieuCuoi: c.phieuCuoi || null, loiCuoi: c.loiCuoi || null, daKiem: c.daKiem || {}, lanCuoi: c.lanCuoi || '', timMa: '' };
+    kkVeTuDong();
+  } catch(e) { alert('Không tải được quy tắc: ' + loiDeHieu(e.message)); }
+};
+function kkTDKqTim() {
+  const T = kkTD, t = String(T?.timMa || '').trim().toLowerCase(); if (!t) return '';
+  const kq = allSKUs.filter(s => !s.laCombo && !s.deleted && (String(s.ten || '') + ' ' + String(s.sku || '')).toLowerCase().includes(t)).slice(0, 8);
+  if (!kq.length) return '<div style="font-size:12.5px;color:var(--text2);padding:6px 0">Không thấy mã nào</div>';
+  return kq.map(s => `<div style="display:flex;align-items:center;gap:6px;padding:6px 0;border-bottom:1px solid var(--border);font-size:13px">
+    <span style="flex:1;min-width:0">${escHtml(s.ten || '')}<span style="display:block;font-size:11.5px;color:var(--text2)">${escHtml(s.sku || '')} · đang: ${KKTD_TEN[kkTDCheDo(s.id, kkTDPath(s))]}</span></span>
+    <button class="btn-xs" title="Kiểm + chụp ảnh" onclick="kkTDMa('${escHtml(s.id)}','anh')">📷</button><button class="btn-xs" title="Kiểm, không cần ảnh" onclick="kkTDMa('${escHtml(s.id)}','khongAnh')">✓</button><button class="btn-xs" title="Không kiểm" onclick="kkTDMa('${escHtml(s.id)}','bo')">✕</button></div>`).join('');
+}
+function kkVeTuDong() {
+  const T = kkTD; if (!T) return;
+  const cuon = document.getElementById('kktd-cay')?.scrollTop || 0;
+  const sel = (k, opts, v) => `<select onchange="kkTDDat('${k}', this.value)" style="padding:6px 8px;border:1.5px solid var(--border);border-radius:8px;font-size:13.5px">${opts.map(([val, t]) => `<option value="${val}" ${String(v) === String(val) ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
+  const coTon = allSKUs.filter(s => !s.laCombo && !s.deleted && Number(kkTonSku(s, 'ch')) !== 0);
+  const kiemDuoc = coTon.filter(s => kkTDCheDo(s.id, kkTDPath(s)) !== 'bo'), canAnh = kiemDuoc.filter(s => kkTDCheDo(s.id, kkTDPath(s)) === 'anh');
+  const dongNhom = kkCacNhom().map(n => {
+    const cap = n.split(' > ').length - 1, rieng = T.nhom[n] || '', kt = kkTDKeThua(n);
+    const so = coTon.filter(s => { const p = kkTDPath(s); return p === n || p.startsWith(n + ' > '); }).length;
+    return `<div style="display:flex;align-items:center;gap:8px;padding:5px 0 5px ${cap * 16}px;border-bottom:1px solid var(--border);font-size:13px">
+      <span style="flex:1;min-width:0;${cap ? '' : 'font-weight:700'}">${escHtml(n.split(' > ').pop())} <span style="color:var(--text2);font-size:11.5px">(${so})</span></span>
+      <select data-n="${escHtml(n)}" onchange="kkTDNhom(this)" style="flex:0 0 auto;max-width:200px;padding:5px 6px;border:1.5px solid ${rieng ? '#2563EB' : 'var(--border)'};border-radius:7px;font-size:12.5px;background:${rieng === 'bo' ? '#FEF2F2' : rieng === 'khongAnh' ? '#F0FDF4' : rieng ? '#EFF6FF' : 'var(--surface)'}">
+        <option value="" ${rieng ? '' : 'selected'}>${cap ? 'Theo nhóm trên' : 'Mặc định'} (${KKTD_TEN[kt]})</option>
+        ${Object.entries(KKTD_TEN).map(([k, t]) => `<option value="${k}" ${rieng === k ? 'selected' : ''}>${t}</option>`).join('')}
+      </select></div>`; }).join('');
+  const maRieng = Object.entries(T.ma).map(([id, v]) => { const s = allSKUs.find(x => x.id === id);
+    return `<div style="display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--border);font-size:13px"><span style="flex:1;min-width:0">${escHtml(s?.ten || id)}<span style="display:block;font-size:11.5px;color:var(--text2)">${escHtml(s?.sku || id)}</span></span><span style="font-size:12px;white-space:nowrap">${KKTD_TEN[v] || v}</span><button class="btn-xs" onclick="kkTDMa('${escHtml(id)}','')">✕</button></div>`; }).join('');
+  const pc = T.phieuCuoi;
+  const info = `${pc ? `Phiếu tự động gần nhất: <b>${escHtml(pc.ma || '')}</b> (${escHtml(pc.ngay || '')}) · ${(pc.nhom || []).map(escHtml).join(', ')} · ${pc.soMa || 0} mã` : 'Chưa tạo phiếu tự động nào.'}${T.loiCuoi?.loi ? `<br><span style="color:#B91C1C">Lỗi lần trước: ${escHtml(T.loiCuoi.loi)}</span>` : ''}<br>Vòng này đã kiểm ${Object.keys(T.daKiem || {}).length} nhóm/phần — bốc ngẫu nhiên trong các nhóm chưa kiểm, hết lượt mới quay lại từ đầu. Nhóm lớn được chia thành nhiều phần.`;
+  ddbMoKhung('kk-td-modal', '⚙ Kiểm kho tự động', 'Mỗi ngày máy chủ tự tạo 1 phiếu Kho Cửa hàng (gồm cả mã kho chung), chỉ lấy mã đang có tồn', `
+    <label style="display:flex;gap:10px;align-items:center;padding:9px 10px;border-radius:9px;cursor:pointer;border:1.5px solid ${T.bat ? '#16A34A' : 'var(--border)'};background:${T.bat ? '#F0FDF4' : 'var(--surface)'};margin-bottom:10px">
+      <input type="checkbox" ${T.bat ? 'checked' : ''} onchange="kkTDDat('bat',this.checked)" style="width:20px;height:20px;margin:0"><b style="font-size:14px">${T.bat ? 'Đang bật' : 'Đang tắt'} tạo phiếu tự động</b></label>
+    <div style="display:grid;grid-template-columns:auto 1fr;gap:8px 10px;align-items:center;font-size:13.5px;margin-bottom:10px">
+      <span>Giờ tạo phiếu</span><span>${sel('gio', [8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19].map(h => [h, h + ':00']), T.gio)}</span>
+      <span>Số nhóm mỗi ngày</span><span>${sel('soNhomMin', [1, 2, 3].map(x => [x, x]), T.soNhomMin)} – ${sel('soNhomMax', [1, 2, 3, 4].map(x => [x, x]), T.soNhomMax)}</span>
+      <span>Chia nhóm lớn</span><span>${sel('toiDaMa', [20, 30, 40, 60, 80].map(x => [x, `tối đa ${x} mã / phần`]), T.toiDaMa)}</span>
+    </div>
+    <label style="display:flex;gap:8px;align-items:center;font-size:13.5px;margin-bottom:8px;cursor:pointer"><input type="checkbox" ${T.buocAnh ? 'checked' : ''} onchange="kkTDDat('buocAnh',this.checked)" style="width:18px;height:18px;margin:0"> 📷 Buộc đếm bằng ảnh (trừ nhóm / mã đặt "không cần ảnh")</label>
+    <div style="font-size:12px;color:var(--text2);margin-bottom:10px;line-height:1.45">${info}</div>
+    <div style="font-weight:700;font-size:13.5px;margin:4px 0">Quy tắc theo nhóm <span style="font-weight:400;color:var(--text2);font-size:12px">· đang có tồn: ${kiemDuoc.length} mã sẽ kiểm (${canAnh.length} cần ảnh), ${coTon.length - kiemDuoc.length} mã bỏ qua</span></div>
+    <div id="kktd-cay" style="max-height:34vh;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:2px 8px">${dongNhom}</div>
+    <div style="font-weight:700;font-size:13.5px;margin:12px 0 4px">Mã riêng <span style="font-weight:400;color:var(--text2);font-size:12px">(ưu tiên hơn quy tắc nhóm)</span></div>
+    ${maRieng ? `<div style="border:1px solid var(--border);border-radius:8px;padding:2px 8px;margin-bottom:6px">${maRieng}</div>` : ''}
+    <input type="text" placeholder="Tìm mã / tên để đặt riêng..." value="${escHtml(T.timMa)}" oninput="kkTDTim(this.value)" style="width:100%;padding:8px 10px;font-size:13.5px;border:1.5px solid var(--border);border-radius:8px;box-sizing:border-box">
+    <div id="kktd-kq">${kkTDKqTim()}</div>`,
+    `<button class="btn-outline" style="flex:1" onclick="document.getElementById('kk-td-modal').style.display='none'">Thoát</button>
+     <button class="btn-outline" style="flex:1;border-color:#2563EB;color:#1D4ED8" onclick="kkTDChay(this)">Tạo 1 phiếu ngay</button>
+     <button class="btn-g" id="kktd-luu" style="flex:1;margin:0" onclick="kkTDLuu(this)">Lưu</button>`);
+  ddbCanhGiua?.('kk-td-modal');
+  const c2 = document.getElementById('kktd-cay'); if (c2) c2.scrollTop = cuon;
+}
+window.kkTDDat = (k, v) => { if (!kkTD) return; kkTD[k] = (k === 'bat' || k === 'buocAnh') ? !!v : Number(v); if (k === 'soNhomMin' && kkTD.soNhomMax < kkTD.soNhomMin) kkTD.soNhomMax = kkTD.soNhomMin; if (k === 'soNhomMax' && kkTD.soNhomMin > kkTD.soNhomMax) kkTD.soNhomMin = kkTD.soNhomMax; kkVeTuDong(); };
+window.kkTDNhom = (o) => { if (!kkTD) return; const n = o.dataset.n; if (o.value) kkTD.nhom[n] = o.value; else delete kkTD.nhom[n]; kkVeTuDong(); };
+window.kkTDMa = (id, v) => { if (!kkTD) return; if (v) kkTD.ma[id] = v; else delete kkTD.ma[id]; kkTD.timMa = ''; kkVeTuDong(); };
+window.kkTDTim = (v) => { if (!kkTD) return; kkTD.timMa = String(v || ''); const o = document.getElementById('kktd-kq'); if (o) o.innerHTML = kkTDKqTim(); };
+async function kkTDGuiLuu() {
+  const T = kkTD;
+  const kq = await goiWorkerAdmin('kk-td-luu', { cfg: { bat: T.bat, gio: T.gio, soNhomMin: T.soNhomMin, soNhomMax: T.soNhomMax, toiDaMa: T.toiDaMa, buocAnh: T.buocAnh, nhom: T.nhom, ma: T.ma } });
+  if (!kq.success) throw new Error(kq.error || 'Lỗi');
+}
+window.kkTDLuu = async function(nut) {
+  if (!kkTD) return;
+  nut.disabled = true; nut.textContent = 'Đang lưu...';
+  try { await kkTDGuiLuu(); document.getElementById('kk-td-modal').style.display = 'none'; showToast(kkTD.bat ? `Đã lưu — mỗi ngày ${kkTD.gio}:00 tự tạo phiếu kiểm kho` : 'Đã lưu (đang tắt tạo tự động)'); }
+  catch(e) { alert('Chưa lưu được: ' + loiDeHieu(e.message)); nut.disabled = false; nut.textContent = 'Lưu'; }
+};
+window.kkTDChay = async function(nut) {
+  if (!kkTD) return;
+  if (!await hoiXacNhan('Lưu quy tắc rồi tạo NGAY 1 phiếu kiểm kho theo quy tắc này?\n\nPhiếu tạo thêm không thay cho phiếu tự động hằng ngày.', { nutDongY: 'Tạo phiếu' })) return;
+  nut.disabled = true; nut.textContent = 'Đang tạo...';
+  try {
+    await kkTDGuiLuu();
+    const kq = await goiWorkerAdmin('kk-td-chay', {});
+    if (!kq.success) throw new Error(kq.error || 'Lỗi');
+    if (!kq.ok) throw new Error('Chưa tạo được phiếu');
+    document.getElementById('kk-td-modal').style.display = 'none';
+    showToast(`Đã tạo ${kq.ma} · ${(kq.nhom || []).join(', ')} · ${kq.soMa} mã`);
+    kkMo(kq.id);
+  } catch(e) { alert('Chưa tạo được: ' + loiDeHieu(e.message)); nut.disabled = false; nut.textContent = 'Tạo 1 phiếu ngay'; }
+};
+
 // ----- Mở phiếu -----
 window.kkMo = function(id) {
   if (kkPhieuUnsub) { kkPhieuUnsub(); kkPhieuUnsub = null; }
@@ -27515,7 +27611,7 @@ function kkVeChiTiet() {
     const chonDuoc = cheDoChon && kkMaChonDuoc(p, s.id), daTick = chonDuoc && kkChonMa.has(s.id);
     const trangThaiDong = !g ? '' : d.lech === 0 ? 'khop' : 'lech';
     const daDemAnh = !!kkAnhCua(p, s.id);   // đã đếm bằng ảnh -> khoá nút Khớp tránh bấm nhầm
-    const buocAnh = !!p.buocAnh;            // phiếu buộc đếm bằng ảnh: chỉ có nút 📷
+    const buocAnh = !!p.buocAnh && !(p.khongAnh || []).includes(s.id);   // phiếu buộc ảnh (trừ mã được miễn ảnh): chỉ có nút 📷
     const nenDong = trangThaiDong === 'khop' ? '#F0FDF4' : trangThaiDong === 'lech' ? '#FFFBEB' : 'var(--surface)';
     const vien = trangThaiDong === 'khop' ? '#86EFAC' : trangThaiDong === 'lech' ? '#FCD34D' : 'var(--border)';
     const anh = sk?.anhFileId ? `<img src="${anhThumbUrl(sk.anhFileId, 120)}" loading="lazy" ${cheDoChon ? '' : `onclick="viewPhoto('${anhThumbUrl(sk.anhFileId, 900)}')"`} onerror="this.style.visibility='hidden'" style="width:46px;height:46px;object-fit:cover;border-radius:7px;flex-shrink:0;background:var(--bg);cursor:pointer">`
@@ -27570,7 +27666,7 @@ function kkVeChiTiet() {
       <div style="flex:1;min-width:0"><b style="font-size:15px">${escHtml(p.ma || '')} · ${kkTenKho(p.kho)}</b>
         <div style="font-size:12px;color:var(--text2)">🕒 Tạo ${kkNgayDu(p.luc)} · ${escHtml(p.nguoiTao?.ten || '')}</div></div>
       <span style="font-size:11.5px;font-weight:700;color:${mau};background:${nen};padding:2px 9px;border-radius:10px">${tt}</span></div>
-    ${p.buocAnh ? `<div class="info-note" style="background:#EFF6FF;border-color:#93C5FD;color:#1E3A8A">📷 Phiếu <b>buộc đếm bằng ảnh</b>: mã có hàng bấm 📷, chụp rồi chạm chấm từng con. Không có hàng thì bấm <b>✓ Xác nhận 0</b> — khỏi chụp.</div>` : ''}
+    ${p.buocAnh ? `<div class="info-note" style="background:#EFF6FF;border-color:#93C5FD;color:#1E3A8A">📷 Phiếu <b>buộc đếm bằng ảnh</b>: mã có hàng bấm 📷, chụp rồi chạm chấm từng con. Không có hàng thì bấm <b>✓ Xác nhận 0</b> — khỏi chụp.${(p.khongAnh || []).length ? ` ${p.khongAnh.length} mã được miễn ảnh (đếm như thường).` : ''}</div>` : ''}
     ${p.trangThai === 'dang_kiem' && p.lyDoTraLai ? `<div class="info-note" style="background:#FEF2F2;color:#991B1B;border-color:#FCA5A5">Phiếu bị trả lại${p.nguoiTraLai?.ten ? ' bởi ' + escHtml(p.nguoiTraLai.ten) : ''}: ${escHtml(p.lyDoTraLai)}</div>` : ''}
     ${p.trangThai === 'cho_duyet' ? `<div class="info-note">Đã lưu tạm bởi ${escHtml(p.nguoiGui?.ten || '')} ${kkNgay(p.guiLuc)}${p.ghiChu ? ` · Ghi chú: ${escHtml(p.ghiChu)}` : ''}${kkDuocDuyet() ? '' : ' — đang chờ duyệt.'}</div>` : ''}
     ${p.trangThai === 'da_duyet' ? `<div class="info-note" style="background:#F0FDF4;border-color:#86EFAC;color:#166534">Đã duyệt bởi ${escHtml(p.duyet?.nguoi?.ten || '')} ${kkNgay(p.lucDuyet)} · kiểm ${p.duyet?.soKiem || 0} mã, lệch ${p.duyet?.soLech || 0}${p.duyet?.tang ? ` · tăng ${p.duyet.tang}` : ''}${p.duyet?.giam ? ` · giảm ${p.duyet.giam}` : ''}${p.duyet?.chuaKiem ? ` · ${p.duyet.chuaKiem} mã không kiểm (giữ nguyên)` : ''}</div>` : ''}
@@ -27664,13 +27760,13 @@ function kkDat(id, v) {
   kkVe();
 }
 window.kkKhop = (id) => {
-  if (kkPhieu?.buocAnh) { showToast('Phiếu này buộc đếm bằng ảnh — bấm 📷 để chụp và chấm', true); return false; }
+  if (kkPhieu?.buocAnh && !(kkPhieu.khongAnh || []).includes(id)) { showToast('Phiếu này buộc đếm bằng ảnh — bấm 📷 để chụp và chấm', true); return false; }
   if (kkPhieu && kkAnhCua(kkPhieu, id)) { showToast('Mã này đã đếm bằng ảnh — nút Khớp bị khoá. Muốn đổi số thì gõ số hoặc chụp đếm lại.', true); return false; }
   bip?.(1600, 60); kkDat(id, 'khop'); return true;
 };
 window.kkNhap = (id, v) => {
   if (String(v).trim() === '') return;
-  if (kkPhieu?.buocAnh) { showToast('Phiếu này buộc đếm bằng ảnh — bấm 📷 để chụp và chấm', true); kkVe(); return; }
+  if (kkPhieu?.buocAnh && !(kkPhieu.khongAnh || []).includes(id)) { showToast('Phiếu này buộc đếm bằng ảnh — bấm 📷 để chụp và chấm', true); kkVe(); return; }
   const n = slLe(v); if (!Number.isFinite(n) || n < 0 || !/\d/.test(String(v))) { showToast('Số lượng không hợp lệ', true); return; }
   kkDat(id, n);
 };
@@ -28079,7 +28175,7 @@ function kkVeTheQuet(sp, trong) {
   o.innerHTML = trong ? `<div style="padding:4px 0">
       <div style="display:flex;gap:9px;align-items:center">${anh}<div style="font-weight:700;font-size:14.5px">${escHtml(sp.ten)}</div></div>
       <div style="font-size:12.5px;color:var(--text2)">${escHtml(sp.sku)} · Tồn hiện tại <b style="color:var(--text);font-size:15px">${ton}</b>${g ? ` · <span style="color:#15803D">đã đếm ${g.khop && g.tt === null ? ton : g.tt}</span>` : ''}</div>
-      ${p.buocAnh ? `<div style="display:flex;gap:8px;margin-top:8px"><button onclick="kkQuetAnh('${id}')" style="flex:2;border:none;background:#2563EB;color:#fff;font-weight:700;border-radius:8px;padding:11px;font-size:15px;cursor:pointer">📷 Đếm bằng ảnh</button>${g ? '' : `<button onclick="kkQuetXN0('${id}')" style="flex:1;border:1.5px solid #86EFAC;background:#fff;color:#15803D;font-weight:700;border-radius:8px;padding:8px;font-size:13.5px;cursor:pointer">✓ Xác nhận 0</button>`}</div>` : `<div style="display:flex;gap:8px;margin-top:8px">
+      ${p.buocAnh && !(p.khongAnh || []).includes(sp.id) ? `<div style="display:flex;gap:8px;margin-top:8px"><button onclick="kkQuetAnh('${id}')" style="flex:2;border:none;background:#2563EB;color:#fff;font-weight:700;border-radius:8px;padding:11px;font-size:15px;cursor:pointer">📷 Đếm bằng ảnh</button>${g ? '' : `<button onclick="kkQuetXN0('${id}')" style="flex:1;border:1.5px solid #86EFAC;background:#fff;color:#15803D;font-weight:700;border-radius:8px;padding:8px;font-size:13.5px;cursor:pointer">✓ Xác nhận 0</button>`}</div>` : `<div style="display:flex;gap:8px;margin-top:8px">
         ${kkAnhCua(p, sp.id) ? `<button disabled title="Đã đếm bằng ảnh" style="flex:1;border:none;background:#E5E7EB;color:#9CA3AF;font-weight:700;border-radius:8px;padding:11px;font-size:15px;cursor:not-allowed">✓ Khớp</button>` : `<button onclick="kkQuetKhop('${id}')" style="flex:1;border:none;background:#16A34A;color:#fff;font-weight:700;border-radius:8px;padding:11px;font-size:15px;cursor:pointer">✓ Khớp</button>`}
         <input id="kk-q-sl" type="number" inputmode="numeric" min="0" placeholder="Số thực tế" style="flex:1;min-width:0;padding:10px;text-align:center;font-size:16px;font-weight:700;border:1.5px solid var(--border);border-radius:8px">
         <button onclick="kkQuetLuu('${id}')" style="flex:0 0 auto;border:none;background:#F59E0B;color:#fff;font-weight:700;border-radius:8px;padding:0 14px;font-size:14px;cursor:pointer">Lưu</button>
@@ -33637,7 +33733,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v888</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v889</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -33695,7 +33791,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v888</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v889</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -33745,7 +33841,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v888</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v889</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -33762,7 +33858,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v888</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v889</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
