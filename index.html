@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 900;
+  const APP_VERSION = 901;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -30272,7 +30272,8 @@ async function qtDuLieuCuaHang(thang, donBanCoSan) {
   } catch(e) {}
   try {
     const mc = await getDoc(doc(db, 'moc_hang_hong', thang));
-    if (mc.exists()) kq.mocHong = { chung: Number(mc.data().soTien) || 0, theoLoc: mc.data().theoLoc || {} };
+    if (mc.exists()) kq.mocHong = { chung: Number(mc.data().soTien) || 0, theoLoc: mc.data().theoLoc || {}, tuDong: mc.data().tuDong || {},
+      tuDongTyLe: mc.data().tuDongTyLe || null, tuDongLuc: mc.data().tuDongLuc || null };
   } catch(e) {}
   if (coQuyen('luong_xemtatca') || currentUserData?.role === 'admin') {
     kq.dtSan = allDonHangSan.reduce((t, d) => {
@@ -30498,16 +30499,19 @@ function veDanhSachLuong(dl) {
           const ds = qtDsLocCanMoc();
           if (!ds.length) return '<div style="font-size:12px;color:var(--text2);margin-bottom:6px">Chưa có công thức nào tính theo "Hàng hỏng so với mốc".</div>';
           return ds.map(g => {
-            const moc = qtMocCua(dl, g.q), da = qtTienHuy(dl.phieuHuy, g.q);
+            const moc = qtMocCua(dl, g.q), da = qtTienHuy(dl.phieuHuy, g.q), tay = qtMocTay(dl, g.q), td = qtMocTuDong(dl, g.q), tl = dl.mocHong?.tuDongTyLe || { ton: 5, nhap: 15 };
             return `<div style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:8px">
               <div style="font-size:12.5px;font-weight:600">${escHtml(qtMoTaLocHuy(g.q))}</div>
               <div style="font-size:11px;color:var(--text2);margin-bottom:6px">Dùng cho: ${escHtml(g.ten.join(', '))}</div>
               <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
-                <input type="text" inputmode="numeric" id="bl-moc-${g.khoa}" value="${moc ? Number(moc).toLocaleString('vi-VN') : ''}" placeholder="0"
+                <input type="text" inputmode="numeric" id="bl-moc-${g.khoa}" value="${tay ? Number(tay).toLocaleString('vi-VN') : ''}" placeholder="${td ? 'Tự tính ' + Number(td.moc).toLocaleString('vi-VN') : '0'}"
                   oninput="dinhDangTien(this)" style="flex:1;text-align:right;padding:8px">
                 <span style="font-size:13px;color:var(--text2)">đ</span>
                 <button class="btn-xs" onclick="blLuuMocHong('${g.khoa}')">Lưu mốc</button>
               </div>
+              <div style="font-size:11.5px;color:var(--text2);margin-bottom:4px">${td
+                ? `${tay ? '⚙ Đang dùng <b>mốc đặt tay</b> · ' : '✓ Đang dùng <b>mốc tự tính</b> · '}Tự tính: tồn đầu tháng ${fmt(td.ton)}đ × ${tl.ton}% + hàng nhập ${fmt(td.nhap)}đ × ${tl.nhap}% = <b style="color:var(--text)">${fmt(td.moc)}đ</b>${tay ? ' · xóa trống ô rồi Lưu để dùng mốc tự tính' : ''}`
+                : 'Chưa có mốc tự tính cho tháng này'} · <a href="javascript:void(0)" onclick="blTinhMocHong()" style="color:#2563EB;font-weight:600">Tính lại</a></div>
               <div style="font-size:12px;color:${moc && da > moc ? 'var(--red)' : 'var(--text2)'}">
                 Đã hủy (đúng bộ lọc này): <b>${fmt(da)}đ</b>${moc ? ` · ${Math.round(da / moc * 100)}% mốc` : ' · <span style="color:#B45309">chưa đặt mốc</span>'}</div>
             </div>`;
@@ -30602,6 +30606,17 @@ window.blLuuMocHong = async function(khoa) {
   }
 };
 
+// Máy chủ tính lại mốc tự động (tồn đầu tháng chốt 1 lần, hàng nhập tính lại theo phiếu mới nhất)
+window.blTinhMocHong = async function() {
+  if (currentUserData?.role !== 'admin') { showToast('Chỉ Admin', true); return; }
+  showToast('Đang tính mốc hàng hỏng...');
+  try {
+    const kq = await goiWorkerAdmin('mhh-tinh', { thang: blThang });
+    if (!kq?.success) throw new Error(kq?.error || 'Lỗi máy chủ');
+    showToast('Đã tính lại mốc tự động');
+    renderBangLuong();
+  } catch(e) { showToast('Không tính được: ' + e.message, true); }
+};
 window.blLuuPhuCap = async function() {
   if (currentUserData?.role !== 'admin') { showToast('Chỉ Admin', true); return; }
   try {
@@ -31450,10 +31465,12 @@ function qtKhoaLocHuy(q) {
   let h = 5381; for (let i = 0; i < chuoi.length; i++) h = ((h << 5) + h + chuoi.charCodeAt(i)) >>> 0;
   return 'l' + h.toString(36);
 }
+// Mốc đặt tay (theoLoc) ưu tiên; để trống / 0 thì dùng mốc máy chủ tự tính (tồn đầu × % + nhập × %)
+function qtMocTay(du, q) { const m = du?.mocHong || {}, khoa = qtKhoaLocHuy(q); return Number(m.theoLoc?.[khoa] ?? (khoa === QT_KHOA_TAT_CA ? m.chung : 0)) || 0; }
+function qtMocTuDong(du, q) { return du?.mocHong?.tuDong?.[qtKhoaLocHuy(q)] || null; }
 function qtMocCua(du, q) {
-  const m = du?.mocHong || {}, khoa = qtKhoaLocHuy(q);
-  const v = m.theoLoc?.[khoa] ?? (khoa === QT_KHOA_TAT_CA ? m.chung : 0);
-  return Number(v) || 0;
+  const tay = qtMocTay(du, q);
+  return tay > 0 ? tay : (Number(qtMocTuDong(du, q)?.moc) || 0);
 }
 function qtMoTaLocHuy(q) {
   const k = qtKhoHuy(q), n = q?.nhomHang;
@@ -33903,7 +33920,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v900</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v901</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -33961,7 +33978,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v900</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v901</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -34011,7 +34028,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v900</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v901</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -34028,7 +34045,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v900</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v901</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
