@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 911;
+  const APP_VERSION = 912;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -16413,6 +16413,9 @@ async function bhMoKhungQRThat() {
     return;
   }
   if (p.maHoaDonKV && p.vanTayLucTaoQR !== vanTay) {
+    const dCu = await bhTraTienHD(p.maHoaDonKV);
+    if (!dCu?.success) { alert('Chưa kiểm tra được tiền của mã QR cũ — thử lại sau.'); return; }
+    if ((Number(dCu.daTra) || 0) > 0) { alert(`Khách đã chuyển ${fmt(dCu.daTra)}đ theo mã QR cũ (${fmt(dCu.tongTien)}đ).\n\nĐưa giỏ về như lúc tạo mã để hoàn tất, hoặc báo quản lý xử lý.`); return; }
     if (!await hoiXacNhan(`Đơn đã thay đổi từ lần tạo mã trước.\n\nTạo mã mới?\n(Hóa đơn ${p.maHoaDonKV} sẽ được hủy)`)) return;
     await bhHuyHoaDonCu(p.maHoaDonKV);
     p.maHoaDonKV = null;
@@ -16498,6 +16501,7 @@ function veKhungQR(tt) {
           <div id="bh-qr-trang-thai" class="bh-tt-ck cho" style="margin-top:14px">
             <span class="bh-cham-nhap-nhay"></span> Chờ thanh toán...
           </div>
+          <div id="bh-qr-tay" style="display:none;margin-top:10px"></div>
         </div>` : ''}
 
       ${tt.daTra ? `
@@ -16567,7 +16571,38 @@ function bhNgheThanhToan(maHoaDon, soTien) {
     hoi();
     bhDongHoTra = setInterval(hoi, 8000);
   }, 8000);
+  clearTimeout(bhHenNutTay); bhHenNutTay = setTimeout(bhHienNutTay, 40000);
 }
+// Tiền đã về tài khoản nhưng hệ thống chưa báo (máy chủ bán hàng không ghi phiếu thu):
+// quản lý / Admin xem app ngân hàng thấy tiền rồi thì xác nhận tay để hoàn tất đơn.
+let bhHenNutTay = null;
+function bhHienNutTay() {
+  const o = document.getElementById('bh-qr-tay');
+  if (!o || document.getElementById('bh-khung-qr')?.style.display !== 'flex') return;
+  const duocXN = currentUserData?.role === 'admin' || coQuyen('sq_ketca');
+  o.style.display = 'block';
+  o.innerHTML = duocXN
+    ? `<button class="btn-outline" style="width:100%;font-size:13px;padding:8px" onclick="bhXacNhanCKTay()">Khách đã chuyển? Kiểm tra app ngân hàng rồi bấm xác nhận</button>`
+    : `<div style="font-size:12px;color:var(--text2);line-height:1.4">Khách báo đã chuyển mà chưa thấy tiền về? Nhờ quản lý kiểm tra app ngân hàng và xác nhận.</div>`;
+}
+window.bhXacNhanCKTay = async function() {
+  const p = bhPhieuHienTai();
+  if (!p?.maHoaDonKV) return;
+  if (!(currentUserData?.role === 'admin' || coQuyen('sq_ketca'))) { showToast('Chỉ quản lý xác nhận được', true); return; }
+  const { phaiTra } = bhTinhTien(p);
+  const tm = p.cachTra === 'ketHop' ? Math.min(phaiTra, Number(p.tienMat) || 0) : 0;
+  const ck = Math.max(0, phaiTra - tm);
+  // Hỏi lại một lần: có khi tiền vừa về
+  const d = await bhTraTienHD(p.maHoaDonKV);
+  if (d?.success && d.daTraDu) { bhThoiNghe(); veKhungQR({ daTra: true, soTien: ck, maHoaDon: p.maHoaDonKV }); setTimeout(() => { bhDongKhungQR(); bhHoanThanh(true); }, 1200); return; }
+  if (!await hoiXacNhan(`XÁC NHẬN ĐÃ NHẬN ${fmt(ck)}đ CHUYỂN KHOẢN\n\nBạn đã mở app ngân hàng và THẤY khoản ${fmt(ck)}đ về tài khoản shop cho đơn này chưa?\n\nĐơn sẽ hoàn tất và ghi tên bạn là người xác nhận.`)) return;
+  const ai = currentUserData?.ten || currentUser?.email || '';
+  p.ghiChu = [p.ghiChu, `CK ${fmt(ck)}đ xác nhận tay bởi ${ai}`].filter(Boolean).join(' · ');
+  bhLuu();
+  bhThoiNghe();
+  bhDongKhungQR();
+  await bhHoanThanh(true);
+};
 
 // Điện thoại khóa màn hình hay chuyển sang app khác: trình duyệt vẫn giữ hẹn giờ.
 // Dừng hẳn khi tab bị ẩn, mở lại thì tra một lần ngay rồi chạy tiếp.
@@ -16628,6 +16663,7 @@ async function bhQuetPhieuCho() {
 }
 
 function bhThoiNghe() {
+  clearTimeout(bhHenNutTay); bhHenNutTay = null;
   if (bhHuyNgheThanhToan) { bhHuyNgheThanhToan(); bhHuyNgheThanhToan = null; }
   if (bhDongHoTra) { clearInterval(bhDongHoTra); bhDongHoTra = null; }
   if (bhHenLanDau) { clearTimeout(bhHenLanDau); bhHenLanDau = null; }
@@ -16684,6 +16720,13 @@ window.bhDongKhungQR = async function(huyDon) {
     }
     if (p?.maHoaDonKV) {
       const ma = p.maHoaDonKV;
+      const dCu = await bhTraTienHD(ma);
+      if (!dCu?.success || (Number(dCu.daTra) || 0) > 0) {
+        alert(dCu?.success ? `Khách đã chuyển ${fmt(dCu.daTra)}đ cho mã này — không hủy được. Chờ hệ thống báo hoặc nhờ quản lý xác nhận.` : 'Chưa kiểm tra được tiền của mã này — thử lại sau.');
+        if (m) m.style.display = 'flex';
+        bhNgheThanhToan(ma, 0);
+        return;
+      }
       p.maHoaDonKV = null; p.anhQRDaTao = null; p.vanTayLucTaoQR = null;
       bhLuu(); veDayDuoi();
       bhHuyHoaDonCu(ma);
@@ -34066,7 +34109,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v911</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v912</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -34124,7 +34167,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v911</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v912</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -34174,7 +34217,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v911</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v912</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -34191,7 +34234,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v911</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v912</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
