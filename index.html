@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 916;
+  const APP_VERSION = 917;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -2932,6 +2932,8 @@ const TB_CHUAN_BI = {
   'hanghoa/dungnb': () => { dnLocTT = 'cho_duyet'; return 'ds'; },
   'hanghoa/kiemkho': () => { kkTabDs = 'dang'; if (kkMoId) kkDongPhieu(); },   // đang mở 1 phiếu -> gửi nốt số đếm rồi về danh sách
   'santmdt/hanghoan': () => { hhoTab = 'cho'; hhoChiChoDuyet = true; hhoTuThongBao = true; },
+  'cuahang/datcoc/sua': () => { dcLocTT = 'cho_sua'; return 'ds'; },
+  'cuahang/datcoc/huy': () => { dcLocTT = 'cho_huy'; return 'ds'; },
   'soquy': (g) => { sqLoc = 'cho'; const l = g?.ds?.[0]?.luc; const d = l ? new Date(l?._seconds ? l._seconds * 1000 : l) : null; if (d && !isNaN(d)) sqNgay = ngayLocal(d); },
 };
 window.tbMo = function(mo) {
@@ -17852,7 +17854,7 @@ function dcVeDuoi() {
       <div class="bh-dong-tt" style="border-top:1px solid var(--border);padding-top:5px"><span>Còn thanh toán</span><b style="font-size:17px">${fmt(Math.max(0, tong - (p.daCoc || 0)))}đ</b></div>
     </div>
     <input placeholder="Ghi chú phiếu" value="${escHtml(p.ghiChu || '')}" oninput="dcDatGhiChu(this.value)" style="width:100%;margin-bottom:8px;padding:7px 10px">
-    <button class="btn-g" id="dc-nut" ${coHang ? '' : 'disabled'} style="width:100%;padding:12px;font-size:16px;background:${coHang ? DC_MAU : '#D1D5DB'}" onclick="dcGui()">Lưu thay đổi phiếu</button>` : `
+    <button class="btn-g" id="dc-nut" ${coHang ? '' : 'disabled'} style="width:100%;padding:12px;font-size:16px;background:${coHang ? DC_MAU : '#D1D5DB'}" onclick="dcGui()">${p.deXuat ? 'Gửi đề xuất sửa (chờ duyệt)' : 'Lưu thay đổi phiếu'}</button>` : `
     <div class="bh-o-tt">
       <div class="bh-dong-tt"><span style="display:flex;align-items:center;gap:7px">Tổng tiền hàng <span class="bh-tron-sl" style="background:${DC_MAU}">${soMon}</span></span><b>${fmt(tong)}đ</b></div>
       <div class="bh-dong-tt"><span>Tiền cọc</span>${oTien('dc-coc', coc, "dcDat('tienCoc',docTien(this))", `color:${DC_MAU}`).replace('oninput="dinhDangTien(this)"', 'oninput="dinhDangTien(this);dcGoCoc(this)"')}</div>
@@ -17984,6 +17986,18 @@ window.dcGui = async function() {
   const items = p.gio.map(d => ({ sku: d.sku, soLuong: d.soLuong, gia: d.gia, giamGia: d.giamGia || 0 }));
   const nut = document.getElementById('dc-nut');
   const khoa = (b) => { if (nut) nut.disabled = b; if (b && nut) nut.textContent = 'Đang xử lý...'; if (!b) dcVeDuoi(); };
+  if (p.ma && p.deXuat) {
+    if (!await hoiXacNhan(`Gửi đề xuất sửa phiếu ${p.ma}?\n\nTổng mới ${fmt(tong)}đ · đã cọc ${fmt(p.daCoc || 0)}đ\n\nPhiếu chỉ đổi sau khi quản lý duyệt.`, { nutDongY: 'Gửi đề xuất' })) return;
+    khoa(true);
+    try {
+      await dcGoi('dc-de-xuat-sua', { ma: p.ma, items: p.gio.map(d => ({ sku: d.sku, ten: d.ten, soLuong: d.soLuong, gia: d.gia, giamGia: d.giamGia || 0 })), khach: p.khach, ghiChu: p.ghiChu });
+      showToast(`Đã gửi đề xuất sửa ${p.ma} — chờ duyệt`);
+      dcPhieu = dcDocNhap() || dcMoi();
+      dcLocTT = 'cho_sua';
+      switchSub('ds');
+    } catch(e) { alert('Không gửi được: ' + e.message); khoa(false); }
+    return;
+  }
   if (p.ma) {
     if (!await hoiXacNhan(`Lưu thay đổi phiếu ${p.ma}?\n\nTổng mới ${fmt(tong)}đ · đã cọc ${fmt(p.daCoc || 0)}đ`, { nutDongY: 'Lưu' })) return;
     khoa(true);
@@ -18199,11 +18213,15 @@ function dcVeDs() {
   const t = boDauTim(dcTimDs.trim());
   const loc = dcDs.filter(p => (!t || boDauTim(`${p.maPhieu} ${p.khachHang?.ten || ''} ${p.khachHang?.sdt || ''} ${p.kiotvietCode || ''}`).includes(t)));
   const dem = (k) => loc.filter(p => p.trangThai === k).length;
-  const ds = loc.filter(p => p.trangThai === dcLocTT);
+  const soSua = loc.filter(p => p.yeuCauSua).length;
+  if (dcLocTT === 'cho_sua' && !soSua) dcLocTT = 'dang_giu';
+  const ds = dcLocTT === 'cho_sua' ? loc.filter(p => p.yeuCauSua) : loc.filter(p => p.trangThai === dcLocTT);
+  const coSuaThang = laAdmin || coQuyen('dc_sua');
   const ngay = (x) => { const d = x?.toDate ? x.toDate() : x ? new Date(x) : null; return d && !isNaN(d) ? d.toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : ''; };
   el.innerHTML = `
     <input placeholder="Tìm mã phiếu, tên, SĐT khách..." value="${escHtml(dcTimDs)}" oninput="dcDatTimDs(this.value)" style="width:100%;margin-bottom:8px">
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
+      ${soSua ? `<button class="btn-xs" style="${dcLocTT === 'cho_sua' ? 'background:#7C3AED;color:#fff;font-weight:700' : 'border-color:#7C3AED;color:#7C3AED;font-weight:700'}" onclick="dcLoc('cho_sua')">Chờ duyệt sửa (${soSua})</button>` : ''}
       ${Object.entries(DC_TT).map(([k, ten]) => `<button class="btn-xs" style="${dcLocTT === k ? `background:${DC_MAU_TT[k]};color:#fff;font-weight:700` : ''}" onclick="dcLoc('${k}')">${ten} (${dem(k)})</button>`).join('')}
     </div>
     ${ds.length ? ds.map(p => {
@@ -18224,19 +18242,21 @@ function dcVeDs() {
           ${p.maHoaDon ? `<span>HĐ <b>${escHtml(p.maHoaDon)}</b></span>` : ''}
         </div>
         ${p.ghiChu ? `<div style="font-size:12px;margin-top:3px">📝 ${escHtml(p.ghiChu)}</div>` : ''}
+        ${p.yeuCauSua ? dcKhungDeXuat(p, laAdmin) : ''}
         ${p.yeuCauHuy ? `<div style="font-size:12px;margin-top:4px;color:#B91C1C">Yêu cầu hủy: ${escHtml(p.yeuCauHuy.lyDo || '')} · <b>${p.yeuCauHuy.hoanCoc ? 'hoàn cọc cho khách' : 'cửa hàng giữ cọc'}</b> · ${escHtml(p.yeuCauHuy.nguoi?.ten || '')}</div>` : ''}
         ${p.trangThai === 'da_huy' ? `<div style="font-size:12px;margin-top:4px;color:var(--text2)">${p.hoanCoc ? 'Đã hoàn cọc' : 'Cửa hàng giữ cọc'} · duyệt: ${escHtml(p.duyetHuy?.nguoi?.ten || '')}</div>` : ''}
         <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">
           ${p.trangThai === 'dang_giu' ? `<button class="btn-g" style="width:auto;margin:0;padding:7px 16px;background:${DC_MAU}" onclick="dcMoThanhToan('${p.id}')">Thanh toán</button>` : ''}
           ${p.trangThai === 'cho_ck' ? `<button class="btn-xs" style="background:#FEF3C7" onclick="dcTaoLaiQR('${p.id}',${Math.max(0, (p.tienCoc || 0) - (p.daCoc || 0))},'coc')">Mã QR tiền cọc</button>` : ''}
-          ${['dang_giu', 'cho_ck'].includes(p.trangThai) && coQuyen('dc_sua') ? `<button class="btn-xs" onclick="dcMoSua('${p.id}')">Sửa</button>` : ''}
+          ${['dang_giu', 'cho_ck'].includes(p.trangThai) ? (coSuaThang ? `<button class="btn-xs" onclick="dcMoSua('${p.id}')">Sửa</button>`
+            : coQuyen('datcoc') ? `<button class="btn-xs" onclick="dcMoSua('${p.id}')">${p.yeuCauSua ? 'Sửa lại đề xuất' : 'Đề xuất sửa'}</button>` : '') : ''}
           <button class="btn-xs" onclick="dcInPhieu('${p.id}')">${p.trangThai === 'da_thanh_toan' ? 'Phiếu cọc' : 'In phiếu'}</button>
           ${p.trangThai === 'da_thanh_toan' && coQuyen('donbanle') ? `<button class="btn-xs" onclick="dcInHoaDon('${p.maHoaDon}')">Hóa đơn</button>` : ''}
           ${['dang_giu', 'cho_ck'].includes(p.trangThai) && (coQuyen('dc_huy') || laAdmin) ? `<button class="btn-xs" style="color:#DC2626" onclick="dcYeuCauHuy('${p.id}')">Hủy phiếu</button>` : ''}
           ${p.trangThai === 'cho_huy' && laAdmin ? `<button class="btn-xs danger" onclick="dcDuyetHuy('${p.id}',true)">Duyệt hủy</button><button class="btn-xs" onclick="dcDuyetHuy('${p.id}',false)">Từ chối</button>` : ''}
         </div>
       </div>`;
-    }).join('') : `<p class="info-note">Không có phiếu ${DC_TT[dcLocTT].toLowerCase()}.</p>`}`;
+    }).join('') : `<p class="info-note">Không có phiếu ${(DC_TT[dcLocTT] || 'chờ duyệt sửa').toLowerCase()}.</p>`}`;
 }
 window.dcLoc = (k) => { dcLocTT = k; dcVeDs(); };
 window.dcDatTimDs = (v) => { dcTimDs = String(v || ''); clearTimeout(window.__dcTimHen); window.__dcTimHen = setTimeout(() => { dcVeDs(); const o = document.querySelector('#datcoc-ds-list input'); if (o) { o.focus(); o.setSelectionRange(o.value.length, o.value.length); } }, 250); };
@@ -18249,8 +18269,47 @@ window.dcMoSua = function(id) {
   const p = dcDs.find(x => x.id === id); if (!p) return;
   const giuGoc = {}; (p.dongHang || []).forEach(d => { giuGoc[d.sku] = (giuGoc[d.sku] || 0) + d.soLuong; });
   dcPhieu = { ma: p.id, daCoc: p.daCoc || 0, giuGoc, gio: (p.dongHang || []).map(d => ({ sku: d.sku, ten: d.ten, gia: d.gia, soLuong: d.soLuong, giamGia: d.giamGia || 0 })),
-    khach: { ...(p.khachHang || {}) }, ghiChu: p.ghiChu || '' };
+    khach: { ...(p.khachHang || {}) }, ghiChu: p.ghiChu || '', deXuat: !(currentUserData?.role === 'admin' || coQuyen('dc_sua')) };
   switchSub('tao');
+};
+// ----- Đề xuất sửa phiếu (nhân viên gửi, Admin duyệt) -----
+function dcKhungDeXuat(p, laAdmin) {
+  const y = p.yeuCauSua || {};
+  const gio = (t) => { const d = t ? new Date(t) : null; return d && !isNaN(d) ? d.toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : ''; };
+  const cu = new Map((p.dongHang || []).map(d => [d.sku, d]));
+  const dongMoi = (y.items || []).map(i => { const c = cu.get(i.sku); const doi = !c || Number(c.soLuong) !== Number(i.soLuong) || Number(c.gia) !== Number(i.gia) || Number(c.giamGia || 0) !== Number(i.giamGia || 0);
+    return `<span style="${doi ? 'font-weight:700;color:#6D28D9' : ''}">${escHtml(i.ten || i.sku)} ×${i.soLuong}${c && Number(c.gia) !== Number(i.gia) ? ` (${fmt(i.gia)}đ)` : ''}</span>`; });
+  const bo = (p.dongHang || []).filter(d => !(y.items || []).some(i => i.sku === d.sku)).map(d => `<s>${escHtml(d.ten)} ×${d.soLuong}</s>`);
+  const kh = y.khach || {}, khCu = p.khachHang || {};
+  const doiKhach = (kh.ten || '') !== (khCu.ten || '') || (kh.sdt || '') !== (khCu.sdt || '');
+  const laNguoiGui = y.nguoi?.uid && y.nguoi.uid === currentUser?.uid;
+  return `<div style="margin-top:6px;background:#F5F3FF;border:1px solid #C4B5FD;border-radius:8px;padding:7px 9px;font-size:12.5px;line-height:1.5">
+    <b style="color:#6D28D9">✏️ Đề xuất sửa</b> · ${escHtml(y.nguoi?.ten || '')} · ${gio(y.luc)}
+    <div>${[...dongMoi, ...bo].join(', ')}</div>
+    <div>Tổng: ${fmt(p.tongTien || 0)}đ → <b>${fmt(y.tong || 0)}đ</b></div>
+    ${doiKhach ? `<div>Khách: ${escHtml(khCu.ten || '')} ${escHtml(khCu.sdt || '')} → <b>${escHtml(kh.ten || '')} ${escHtml(kh.sdt || '')}</b></div>` : ''}
+    ${(y.ghiChu || '') !== (p.ghiChu || '') ? `<div>Ghi chú: <b>${escHtml(y.ghiChu || '(trống)')}</b></div>` : ''}
+    <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">
+      ${laAdmin ? `<button class="btn-xs" style="background:#7C3AED;color:#fff" onclick="dcDuyetSua('${p.id}')">Duyệt sửa</button><button class="btn-xs" onclick="dcBoDeXuat('${p.id}','tu_choi')">Từ chối</button>` : ''}
+      ${!laAdmin && laNguoiGui ? `<button class="btn-xs" onclick="dcBoDeXuat('${p.id}','')">Hủy đề xuất</button>` : ''}
+    </div></div>`;
+}
+window.dcDuyetSua = async function(id) {
+  const p = dcDs.find(x => x.id === id); const y = p?.yeuCauSua; if (!y) return;
+  if (!['dang_giu', 'cho_ck'].includes(p.trangThai)) { alert('Phiếu không còn sửa được — từ chối đề xuất này.'); return; }
+  if (!await hoiXacNhan(`Duyệt sửa phiếu ${p.maPhieu}?\n\nTổng ${fmt(p.tongTien || 0)}đ → ${fmt(y.tong || 0)}đ · đã cọc ${fmt(p.daCoc || 0)}đ\nĐề xuất bởi ${y.nguoi?.ten || ''}`, { nutDongY: 'Duyệt sửa' })) return;
+  try {
+    await dcGoi('dc-luu', { ma: id, items: (y.items || []).map(i => ({ sku: i.sku, soLuong: i.soLuong, gia: i.gia, giamGia: i.giamGia || 0 })), khach: { ...(p.khachHang || {}), ...(y.khach || {}) }, ghiChu: y.ghiChu || '' });
+    await dcGoi('dc-bo-sua', { ma: id, ketQua: 'duyet' });
+    showToast(`Đã duyệt sửa ${p.maPhieu}`);
+    await loadSKUs();
+  } catch(e) { alert('Không duyệt được: ' + e.message); }
+};
+window.dcBoDeXuat = async function(id, ketQua) {
+  const p = dcDs.find(x => x.id === id); if (!p?.yeuCauSua) return;
+  if (!await hoiXacNhan(ketQua === 'tu_choi' ? `Từ chối đề xuất sửa phiếu ${p.maPhieu}? Phiếu giữ nguyên.` : `Hủy đề xuất sửa phiếu ${p.maPhieu}?`, { nutDongY: ketQua === 'tu_choi' ? 'Từ chối' : 'Hủy đề xuất' })) return;
+  try { await dcGoi('dc-bo-sua', { ma: id, ketQua }); showToast(ketQua === 'tu_choi' ? 'Đã từ chối đề xuất' : 'Đã hủy đề xuất'); }
+  catch(e) { alert('Không xử lý được: ' + e.message); }
 };
 window.dcYeuCauHuy = async function(id) {
   const p = dcDs.find(x => x.id === id); if (!p) return;
@@ -22900,7 +22959,7 @@ const DANH_SACH_MODULE = [
     { key: 'sq_ketca', ten: 'Quản lý: xem tất cả nhân viên, lập phiếu chi (tiền mặt, có ảnh), kết ca, giao quỹ đầu ca, lịch sử kết ca' }
   ]},
   { key: 'datcoc', ten: 'Đặt cọc', con: [
-    { key: 'dc_sua', ten: 'Sửa phiếu đặt cọc (đổi hàng, khách, ngày hẹn)' },
+    { key: 'dc_sua', ten: 'Sửa phiếu đặt cọc thẳng, không cần duyệt (chưa có quyền này thì gửi đề xuất sửa để Admin duyệt)' },
     { key: 'dc_huy', ten: 'Gửi yêu cầu hủy phiếu (cần duyệt)' },
     { key: 'dc_tuinbill', ten: 'Tự in phiếu cọc / hóa đơn khi thu tiền xong' }
   ]},
@@ -34118,7 +34177,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v916</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v917</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -34176,7 +34235,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v916</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v917</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -34226,7 +34285,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v916</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v917</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -34243,7 +34302,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v916</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v917</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
