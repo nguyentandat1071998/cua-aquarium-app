@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 933;
+  const APP_VERSION = 934;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -8835,24 +8835,30 @@ async function lnTai(thang) {
   const timSku = (ma) => skuMa.get(String(ma || '')) || skuMa.get(String(ma || '').toLowerCase());
   const gv = (ma) => { const s = timSku(ma); return s ? giaVonDonVi(s) : null; };
 
-  const kq = { thang, kenh: {}, ngay: {}, nhom: {}, ma: {}, thieuVon: new Map(),
-    tra: { tien: 0, von: 0, so: 0 }, huy: { von: 0, so: 0, theo: {} }, dnb: { von: 0, so: 0 }, chi: {}, hoan: 0, huyDon: 0, luong: null };
+  // v934: mọi số liệu ghi cả "tất cả kênh" (kq.ngay / nhom / ma) lẫn từng kênh (kq.K[kênh]) để lọc theo kênh
+  const kq = { thang, kenh: {}, K: {}, ngay: {}, nhom: {}, ma: {}, thieuVon: new Map(),
+    tra: { tien: 0, von: 0, so: 0 }, huy: { von: 0, so: 0, theo: {}, kho: { ch: 0, san: 0 }, soKho: { ch: 0, san: 0 } }, dnb: { von: 0, so: 0 }, chi: {}, hoan: 0, huyDon: 0, luong: null };
   const kenh = (k) => kq.kenh[k] || (kq.kenh[k] = { don: 0, dt: 0, von: 0, phi: 0, phiDuKien: 0, tra: 0 });
-  const ngayO = (d) => kq.ngay[d] || (kq.ngay[d] = { dt: 0, von: 0, phi: 0 });
-  // Ghi 1 dòng hàng vào thống kê nhóm / mã; trả về giá vốn của dòng
-  const themDong = (ma, ten, sl, dt) => {
-    const s = timSku(ma), g = s ? giaVonDonVi(s) : null;
+  const KK = (k) => kq.K[k] || (kq.K[k] = { ngay: {}, nhom: {}, ma: {} });
+  const congNgay = (k, d, dt, von, phi) => [kq.ngay, KK(k).ngay].forEach(g => { const o = g[d] || (g[d] = { dt: 0, von: 0, phi: 0 }); o.dt += dt; o.von += von; o.phi += phi; });
+  // Ghi 1 dòng hàng vào thống kê nhóm / mã (kèm phí sàn của dòng); trả về giá vốn của dòng
+  const themDong = (k, ma, ten, sl, dt, phi = 0) => {
+    const s = ma ? timSku(ma) : null, g = s ? giaVonDonVi(s) : null;
     const von = g == null ? 0 : g * sl;
     if (g == null && sl > 0) { const t = kq.thieuVon.get(ma) || { ten: s?.ten || ten || ma, sl: 0, dt: 0 }; t.sl += sl; t.dt += dt; kq.thieuVon.set(ma, t); }
-    const nh = s?.nhom1 || (s?.laCombo ? 'Combo' : '(Chưa phân nhóm)');
-    const o = kq.nhom[nh] || (kq.nhom[nh] = { dt: 0, von: 0, sl: 0 }); o.dt += dt; o.von += von; o.sl += sl;
-    const khoa = s?.sku || ma || ten;
-    const m = kq.ma[khoa] || (kq.ma[khoa] = { ten: s?.ten || ten || ma, dt: 0, von: 0, sl: 0, thieu: g == null });
-    m.dt += dt; m.von += von; m.sl += sl;
+    const nh = s?.nhom1 || (s?.laCombo ? 'Combo' : ma ? '(Chưa phân nhóm)' : '(Không rõ mã)');
+    const khoa = s?.sku || ma || ten || '(Không rõ mã)';
+    [kq, KK(k)].forEach(goc => {
+      const o = goc.nhom[nh] || (goc.nhom[nh] = { dt: 0, von: 0, phi: 0, sl: 0 }); o.dt += dt; o.von += von; o.phi += phi; o.sl += sl;
+      const m = goc.ma[khoa] || (goc.ma[khoa] = { ten: s?.ten || ten || ma || '(Không rõ mã)', dt: 0, von: 0, phi: 0, sl: 0, thieu: g == null });
+      m.dt += dt; m.von += von; m.phi += phi; m.sl += sl;
+    });
     return von;
   };
+  // Chia một số tiền theo trọng số (tổng trọng số = 0 thì chia đều)
+  const chiaTheo = (tong, w) => { const t = w.reduce((a, x) => a + x, 0); return w.map(x => t ? tong * x / t : tong / w.length); };
   // Chia tiền đơn (sau giảm giá) về từng dòng theo tỉ lệ thành tiền
-  const chiaDong = (dong, tongDon) => { const tong = dong.reduce((s, y) => s + y.raw, 0); return dong.map(y => ({ ...y, dt: tong ? tongDon * y.raw / tong : 0 })); };
+  const chiaDong = (dong, tongDon) => { const p = chiaTheo(tongDon, dong.map(y => y.raw)); return dong.map((y, i) => ({ ...y, dt: p[i] })); };
 
   // 1. Bán tại quầy
   sBL.docs.forEach(x => {
@@ -8862,47 +8868,55 @@ async function lnTai(thang) {
     const dong = chiaDong((d.dongHang || []).map(h => ({ h,
       raw: Math.max(0, (Number(h.gia) || 0) * (Number(h.soLuong) || 0) - (Number(h.giamGia) || 0) - (Number(h.giamKM) || 0)) })), dt);
     let von = 0;
-    dong.forEach(({ h, dt: dtDong }) => { von += themDong(h.sku, h.ten, (Number(h.soLuong) || 0) + (Number(h.tang) || 0), dtDong); });
+    dong.forEach(({ h, dt: dtDong }) => { von += themDong('quay', h.sku, h.ten, (Number(h.soLuong) || 0) + (Number(h.tang) || 0), dtDong); });
+    if (!dong.length && dt) themDong('quay', '', '(Đơn không có dòng hàng)', 0, dt);
     const k = kenh('quay'); k.don++; k.dt += dt; k.von += von;
-    const n = ngayO(ng); n.dt += dt; n.von += von;
+    congNgay('quay', ng, dt, von, 0);
   });
   // 2. Trả hàng tại quầy (đã duyệt): bớt doanh thu, hàng về kho nên bớt giá vốn
   sTra.docs.forEach(x => {
     const p = x.data();
     if (p.deleted || (p.trangThai && p.trangThai !== 'da_duyet')) return;
     const tien = Number(p.tienHoan) || 0; let von = 0;
-    (p.hang || []).forEach(h => { von -= themDong(h.sku, h.ten, -(Number(h.soLuong) || 0), -(Number(h.tienHoan) || 0)); });
+    const hang = p.hang || [], tienDong = chiaTheo(tien, hang.map(h => Math.max(0, Number(h.tienHoan) || 0)));
+    hang.forEach((h, i) => { von -= themDong('quay', h.sku, h.ten, -(Number(h.soLuong) || 0), -tienDong[i]); });
+    if (!hang.length && tien) themDong('quay', '', '(Trả hàng không có dòng hàng)', 0, -tien);
     kq.tra.tien += tien; kq.tra.von += von; kq.tra.so++;
     const k = kenh('quay'); k.tra += tien; k.von -= von;
-    const n = ngayO(lnNgay(p.taoLuc)); n.dt -= tien; n.von -= von;
+    congNgay('quay', lnNgay(p.taoLuc), -tien, -von, 0);
   });
   // 3. Đơn sàn: bỏ đơn hủy / chuyển hoàn; trừ phần khách trả lại
   sSan.docs.forEach(x => {
     const d = { id: x.id, ...x.data() };
     if (d.trangThaiGiao === 'Đã chuyển hoàn') { kq.hoan++; return; }
     if (d.trangThaiDatHang === 'Đã hủy' || d.trangThaiGiao === 'Đã hủy' || d.trangThaiHoaDon === 'Đã hủy') { kq.huyDon++; return; }
-    const ng = lnNgay(d.ngayDat);
-    const tra = Number(d.tienHangTra) || 0, dt = Math.max(0, (Number(d.tongTien) || 0) - tra);
+    const ng = lnNgay(d.ngayDat), kn = d.san || 'khac';
+    const goc = Number(d.tongTien) || 0, tra = Number(d.tienHangTra) || 0, dt = Math.max(0, goc - tra);
     const dong = chiaDong((d.chiTiet || []).map(c => {
       const slGoc = Number(c.soLuong) || 0, sl = Math.max(0, slGoc - (Number(c.soLuongTra) || 0));
       const tt = Number(c.thanhTien) || (Number(c.donGia) || 0) * slGoc;
-      return { c, sl, raw: slGoc ? tt * sl / slGoc : 0 };
+      return { c, sl, tt, raw: slGoc ? tt * sl / slGoc : 0 };
     }), dt);
-    let von = 0;
-    dong.forEach(({ c, sl, dt: dtDong }) => { von += themDong(c.maHang, c.tenHang, sl, dtDong); });
     let phi = d.phiSanTong != null ? (Number(d.phiSanTong) || 0) : null, duKien = false;
     if (phi == null) { phi = phiDuKienCua(d) || 0; duKien = true; }
-    const k = kenh(d.san || 'khac'); k.don++; k.dt += dt; k.von += von; k.phi += phi; if (duKien) k.phiDuKien++;
-    const n = ngayO(ng); n.dt += dt; n.von += von; n.phi += phi;
+    // v934: phí sàn của đơn chia cho từng món theo tiền hàng (đơn trả hết thì theo giá trị dòng gốc)
+    const phiDong = chiaTheo(phi, dong.some(y => y.dt > 0) ? dong.map(y => y.dt) : dong.map(y => y.tt));
+    let von = 0;
+    dong.forEach(({ c, sl, dt: dtDong }, i) => { von += themDong(kn, c.maHang, c.tenHang, sl, dtDong, phiDong[i]); });
+    if (!dong.length && (dt || phi)) themDong(kn, '', '(Đơn không có dòng hàng)', 0, dt, phi);
+    const k = kenh(kn); k.don++; k.dt += Math.max(goc, dt); k.tra += Math.max(goc, dt) - dt; k.von += von; k.phi += phi; if (duKien) k.phiDuKien++;
+    congNgay(kn, ng, dt, von, phi);
   });
   // 4. Hàng hủy (cá chết, hư hỏng) tính theo giá vốn
   sHuy.docs.forEach(x => {
     const p = x.data();
     if (p.deleted || ['cho_duyet', 'tu_choi', 'da_huy'].includes(p.trangThai)) return;
     kq.huy.so++;
+    const kho = typeof khoHuyCuaPhieu === 'function' && khoHuyCuaPhieu(p) === 'san' ? 'san' : 'ch';   // v934: tách Kho Cửa hàng / Kho Online
+    kq.huy.soKho[kho]++;
     (p.items || []).forEach(h => {
       const sl = Number(h.sl) || 0, g = gv(h.sku), von = (g != null ? g : (Number(h.gia) || 0)) * sl;
-      kq.huy.von += von;
+      kq.huy.von += von; kq.huy.kho[kho] += von;
       const s = timSku(h.sku), nh = s?.nhom1 || '(Chưa phân nhóm)';
       kq.huy.theo[nh] = (kq.huy.theo[nh] || 0) + von;
     });
@@ -8915,16 +8929,17 @@ async function lnTai(thang) {
     (p.items || []).forEach(h => { const g = gv(h.sku); if (g != null) kq.dnb.von += g * (Number(h.sl) || 0); });
   });
   // 6. Chi phí sổ quỹ (phiếu chi còn hiệu lực)
-  const themChi = (p, tien, phanBo) => {
+  const themChi = (id, p, tien, phanBo) => {
     const dm = lnDmChi(p); if (!dm || !tien) return;
-    const o = kq.chi[dm] || (kq.chi[dm] = { tien: 0, so: 0 });
+    const o = kq.chi[dm] || (kq.chi[dm] = { tien: 0, so: 0, ds: [] });
     o.tien += tien; o.so++; if (phanBo) o.phanBo = (o.phanBo || 0) + 1;
+    o.ds.push({ id, ma: p.maPhieu || id, ngay: p.ngay || '', tien, gc: String(p.ghiChu || p.doiTac?.ten || ''), chia: phanBo || '' });   // v934: tick riêng từng phiếu
   };
   sSq.docs.forEach(x => {
     const p = x.data();
     if (p.loai !== 'chi' || p.trangThai !== 'hieu_luc') return;
     if (sChia && Number(p.chiaThang) > 1 && p.thamChieu?.loai !== 'khoan_vay') return;   // v933: tính ở phần chia tháng bên dưới
-    themChi(p, p.thamChieu?.loai === 'khoan_vay' ? (Number(p.lai) || 0) : (Number(p.soTien) || 0));
+    themChi(x.id, p, p.thamChieu?.loai === 'khoan_vay' ? (Number(p.lai) || 0) : (Number(p.soTien) || 0));
   });
   // v933: phiếu chi chia nhiều tháng — mỗi tháng tính số tiền / số tháng, bắt đầu từ tháng chi (tháng cuối nhận phần lẻ)
   if (sChia) sChia.docs.forEach(x => {
@@ -8933,7 +8948,7 @@ async function lnTai(thang) {
     const k = sqSoThangTu(String(p.ngay || ''), thang);
     if (k == null || k < 0 || k >= n) return;
     const { moi, cuoi } = sqChiaMoiThang(Number(p.soTien) || 0, n);
-    themChi(p, k === n - 1 ? cuoi : moi, true);
+    themChi(x.id, p, k === n - 1 ? cuoi : moi, `${k + 1}/${n}`);
   });
   else kq.chiaLoi = true;
   return kq;
@@ -8960,7 +8975,8 @@ async function lnTinhLuong(thang) {
   }
   const kqL = await tinhLuongTatCa(thang);
   const ds = Array.isArray(kqL) ? kqL : (kqL?.danhSach || []);
-  return { tong: (ds || []).reduce((s, n) => s + (Number(n?.tong) || 0), 0), so: (ds || []).length };
+  return { tong: (ds || []).reduce((s, n) => s + (Number(n?.tong) || 0), 0), so: (ds || []).length,
+    ds: (ds || []).map(n => ({ uid: n?.uid || n?.ten || '', ten: n?.ten || '(không rõ)', tong: Number(n?.tong) || 0 })) };   // v934: lương từng nhân viên
 }
 
 // ===== v925: TÍNH GIÁ HỒ (chỉ Admin) =====
@@ -9234,6 +9250,67 @@ async function renderLoiNhuan() {
     if (o) o.innerHTML = `<p class="info-note">Không tính được lợi nhuận: ${escHtml(e.message)}</p>`;
   }
 }
+// ===== v934: Lợi nhuận tách theo kênh =====
+// Bảng Kết quả kinh doanh 5 cột (Cửa hàng | Shopee | TikTok | Lazada | Tổng). Mỗi khoản chi phí tick Chung hoặc từng kênh:
+// không tick = không tính · 1 kênh = tính hết cho kênh đó · 2 kênh trở lên = chia theo số đơn của các kênh được tick ·
+// Chung = chỉ trừ ở cột Tổng. Lãi ròng = tổng lãi các kênh − chi phí Chung. Lựa chọn lưu ở cau_hinh/loi_nhuan
+// (kenh: theo khoản, kenhPhieu: phiếu sổ quỹ tick riêng); khoản chưa chọn lần nào: đang tính thì là Chung.
+const LN_KENH = [['quay', 'Cửa hàng'], ['shopee', 'Shopee'], ['tiktok', 'TikTok'], ['lazada', 'Lazada']];
+const LN_KENH_ID = LN_KENH.map(x => x[0]);
+const LN_KENH_NGAN = { chung: 'Chung', quay: 'CH', shopee: 'SP', tiktok: 'TT', lazada: 'LZ' };
+let lnKenhLoc = 'tat', lnMoKhoan = {}, lnKhoanDs = [];
+const lnDT = () => !!window.matchMedia?.('(max-width: 640px)').matches;
+// Số tiền: máy tính hiện đủ; điện thoại hiện theo triệu (468,2), bấm vào để xem số đủ
+function lnS(n) {
+  n = Math.round(Number(n) || 0);
+  if (!lnDT()) return lnTien(n);
+  const a = Math.abs(n);
+  const ngan = !a ? '0' : (n < 0 ? '−' : '') + (a / 1e6).toLocaleString('vi-VN', a >= 1e6 ? { minimumFractionDigits: 1, maximumFractionDigits: 1 } : { minimumFractionDigits: 2, maximumFractionDigits: a >= 1e4 ? 2 : 3 });
+  return `<span class="ln-m" data-a="${ngan}" data-b="${lnTien(n)}" onclick="event.preventDefault();event.stopPropagation();lnXemDu(this)" style="cursor:pointer;border-bottom:1px dotted currentColor">${ngan}</span>`;
+}
+window.lnXemDu = (el) => { el.textContent = el.textContent === el.dataset.a ? el.dataset.b : el.dataset.a; };
+const lnTenKenh = (k) => (LN_KENH.find(x => x[0] === k) || [])[1] || TEN_SAN[k] || (String(k).startsWith('kenh_') ? 'Kênh khác' : k === 'khac' ? 'Kênh khác' : k);
+const lnTachGt = (v) => v === 'chung' ? { chung: true, ds: [] } : { chung: false, ds: LN_KENH_ID.filter(k => String(v || '').split(',').includes(k)) };
+const lnGtKhoan = (key, macDinh) => { const v = lnCfg?.kenh?.[key]; return typeof v === 'string' ? v : macDinh; };
+const lnGtPhieu = (id) => { const v = lnCfg?.kenhPhieu?.[id]; return typeof v === 'string' ? v : null; };
+// Chia tiền cho các kênh được tick theo số đơn; làm tròn theo phần dư lớn nhất để cộng lại đúng bằng số tiền
+function lnChiaKenh(tien, ds, soDon) {
+  const kq = {}; tien = Math.round(Number(tien) || 0);
+  if (!ds.length || !tien) return kq;
+  if (ds.length === 1) { kq[ds[0]] = tien; return kq; }
+  let w = ds.map(k => Math.max(0, Number(soDon?.[k]) || 0)); if (!w.some(Boolean)) w = ds.map(() => 1);
+  const tw = w.reduce((a, b) => a + b, 0), dau = tien < 0 ? -1 : 1, tong = Math.abs(tien);
+  const tho = w.map(x => tong * x / tw), nguyen = tho.map(Math.floor);
+  let du = tong - nguyen.reduce((a, b) => a + b, 0);
+  tho.map((x, i) => [x - nguyen[i], i]).sort((a, b) => b[0] - a[0]).forEach(([, i]) => { if (du > 0) { nguyen[i]++; du--; } });
+  ds.forEach((k, i) => { kq[k] = dau * nguyen[i]; });
+  return kq;
+}
+// Danh sách khoản chi phí: từng loại chi sổ quỹ, lương từng nhân viên, hàng hủy theo kho, xuất dùng nội bộ (lãi vay nằm trong sổ quỹ)
+function lnDsKhoan(kq) {
+  const ds = Object.entries(kq.chi).sort((a, b) => b[1].tien - a[1].tien)
+    .map(([dm, v]) => ({ key: 'sq:' + dm, ten: dm, nhom: 'Sổ quỹ', tien: v.tien, so: v.so, phanBo: v.phanBo, phieu: v.ds || [], macDinh: lnTinhDm(dm) ? 'chung' : '' }));
+  if (kq.luong && typeof kq.luong === 'object' && !kq.luong.loi)
+    (kq.luong.ds || []).filter(n => Math.round(n.tong)).sort((a, b) => b.tong - a.tong).forEach(n => ds.push({ key: 'luong:' + n.uid, ten: n.ten, nhom: 'Lương nhân viên', tien: n.tong, macDinh: 'chung' }));
+  if (kq.huy.kho.ch) ds.push({ key: 'huy:ch', ten: 'Hàng hủy Kho Cửa hàng', nhom: 'Kho', tien: kq.huy.kho.ch, so: kq.huy.soKho.ch, macDinh: 'chung' });
+  if (kq.huy.kho.san) ds.push({ key: 'huy:san', ten: 'Hàng hủy Kho Online', nhom: 'Kho', tien: kq.huy.kho.san, so: kq.huy.soKho.san, macDinh: 'chung' });
+  if (kq.dnb.von) ds.push({ key: 'dnb', ten: 'Xuất dùng nội bộ', nhom: 'Kho', tien: kq.dnb.von, so: kq.dnb.so, macDinh: 'chung' });
+  return ds;
+}
+function lnTinhKhoan(kq) {
+  const soDon = Object.fromEntries(LN_KENH_ID.map(k => [k, kq.kenh[k]?.don || 0]));
+  const rieng = Object.fromEntries(LN_KENH_ID.map(k => [k, 0])); let chung = 0, bo = 0;
+  const ds = lnDsKhoan(kq).map(x => {
+    const gt = lnGtKhoan(x.key, x.macDinh), chia = {}; let xChung = 0, xBo = 0;
+    const cong = (tien, g) => { const t = lnTachGt(g); if (t.chung) xChung += tien; else if (!t.ds.length) xBo += tien; else Object.entries(lnChiaKenh(tien, t.ds, soDon)).forEach(([k, v]) => { chia[k] = (chia[k] || 0) + v; }); };
+    let theoKhoan = x.tien;
+    (x.phieu || []).forEach(p => { const g = lnGtPhieu(p.id); if (g != null) { cong(p.tien, g); theoKhoan -= p.tien; } });
+    if (Math.round(theoKhoan)) cong(theoKhoan, gt);
+    Object.entries(chia).forEach(([k, v]) => { rieng[k] += v; }); chung += xChung; bo += xBo;
+    return { ...x, gt, chia, xChung, xBo, coRieng: (x.phieu || []).some(p => lnGtPhieu(p.id) != null) };
+  });
+  return { ds, rieng, chung, bo, soDon };
+}
 window.lnDoiThang = function(buoc) {
   const [y, m] = (lnThang || '').split('-').map(Number);
   const t = new Date(y, m - 1 + buoc, 1), nay = new Date();
@@ -9241,109 +9318,161 @@ window.lnDoiThang = function(buoc) {
   lnThang = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}`;
   locBam(); renderLoiNhuan();
 };
-window.lnDoiTinhChi = async function(i, bat) {
-  const dm = lnChiDs[i]?.[0]; if (!dm) return;
-  lnCfg = lnCfg || {}; lnCfg.tinh = { ...(lnCfg.tinh || {}), [dm]: !!bat };
-  lnVe();
-  try { await setDoc(doc(db, 'cau_hinh', 'loi_nhuan'), { tinh: lnCfg.tinh, doiLuc: serverTimestamp(), doiBoi: currentUserData?.ten || '' }, { merge: true }); }
+async function lnLuuCfg(truong) {
+  try { await setDoc(doc(db, 'cau_hinh', 'loi_nhuan'), { ...truong, doiLuc: serverTimestamp(), doiBoi: currentUserData?.ten || '' }, { merge: true }); }
   catch(e) { showToast('Không lưu được lựa chọn: ' + e.message, true); }
+}
+// Tick Chung thì 4 kênh tự bỏ; tick 1 kênh khi đang Chung thì bỏ Chung
+function lnGtMoi(cu, k, bat) {
+  if (k === 'chung') return bat ? 'chung' : '';
+  const t = lnTachGt(cu), s = new Set(t.chung ? [] : t.ds);
+  if (bat) s.add(k); else s.delete(k);
+  return LN_KENH_ID.filter(x => s.has(x)).join(',');
+}
+window.lnTick = function(i, k, bat) {
+  const x = lnKhoanDs[i]; if (!x) return;
+  lnCfg = lnCfg || {}; lnCfg.kenh = { ...(lnCfg.kenh || {}), [x.key]: lnGtMoi(x.gt, k, bat) };
+  lnVe(); lnLuuCfg({ kenh: lnCfg.kenh });
 };
+window.lnTickPhieu = function(i, j, k, bat) {
+  const x = lnKhoanDs[i], p = x?.phieu?.[j]; if (!p) return;
+  lnCfg = lnCfg || {}; lnCfg.kenhPhieu = { ...(lnCfg.kenhPhieu || {}), [p.id]: lnGtMoi(lnGtPhieu(p.id) ?? x.gt, k, bat) };
+  lnVe(); lnLuuCfg({ kenhPhieu: lnCfg.kenhPhieu });
+};
+window.lnBoRieng = function(i, j) {
+  const p = lnKhoanDs[i]?.phieu?.[j]; if (!p) return;
+  lnCfg = lnCfg || {}; lnCfg.kenhPhieu = { ...(lnCfg.kenhPhieu || {}), [p.id]: null };
+  lnVe(); lnLuuCfg({ kenhPhieu: lnCfg.kenhPhieu });
+};
+window.lnMoPhieu = (i) => { const x = lnKhoanDs[i]; if (!x) return; lnMoKhoan[x.key] = !lnMoKhoan[x.key]; lnVe(); };
+window.lnChonKenh = (k) => { lnKenhLoc = (k === 'tat' || k === lnKenhLoc) ? 'tat' : k; lnVe(); };
 
 function lnVe() {
   const o = document.getElementById('ln-than'), kq = lnKq;
   if (!o || !kq) return;
-  const KENH = [['quay', 'Tại quầy'], ['shopee', 'Shopee'], ['lazada', 'Lazada'], ['tiktok', 'TikTok Shop']];
-  Object.keys(kq.kenh).forEach(k => { if (!KENH.some(x => x[0] === k)) KENH.push([k, TEN_SAN[k] || (String(k).startsWith('kenh_') ? 'Kênh khác' : k)]); });
-  const ks = KENH.map(([k, ten]) => ({ k, ten, ...(kq.kenh[k] || { don: 0, dt: 0, von: 0, phi: 0, phiDuKien: 0, tra: 0 }) }));
-  const tong = (f) => ks.reduce((s, x) => s + (Number(x[f]) || 0), 0);
-  const dtBan = tong('dt'), tra = kq.tra.tien, dtThuan = dtBan - tra;
-  const von = tong('von'), laiBan = dtThuan - von, phi = tong('phi'), sauPhi = laiBan - phi;
-  lnChiDs = Object.entries(kq.chi).sort((a, b) => b[1].tien - a[1].tien);
-  const chiTinh = lnChiDs.filter(([dm]) => lnTinhDm(dm)).reduce((s, [, v]) => s + v.tien, 0);
-  const luongXong = kq.luong && typeof kq.luong === 'object' && !kq.luong.loi;
-  const luong = luongXong ? kq.luong.tong : 0;
-  const tongChi = kq.huy.von + kq.dnb.von + chiTinh + luong;
-  const laiRong = sauPhi - tongChi;
-  const mau = (n) => n >= 0 ? '#15803D' : '#DC2626';
-  const phiDuKien = ks.reduce((s, x) => s + x.phiDuKien, 0);
+  const dt = lnDT(), mau = (n) => n >= 0 ? '#15803D' : '#DC2626';
+  const kk = lnTinhKhoan(kq); lnKhoanDs = kk.ds;
+  const ngoai = Object.keys(kq.kenh).filter(k => !LN_KENH_ID.includes(k) && (kq.kenh[k].don || kq.kenh[k].dt));
+  const cot = [...LN_KENH_ID, ...ngoai].map(k => {
+    const x = kq.kenh[k] || { don: 0, dt: 0, von: 0, phi: 0, phiDuKien: 0, tra: 0 };
+    const thuan = x.dt - x.tra, rieng = kk.rieng[k] || 0;
+    return { k, ten: lnTenKenh(k), ...x, thuan, rieng, laiBan: thuan - x.von - x.phi, lai: thuan - x.von - x.phi - rieng };
+  });
+  const T = cot.reduce((a, c) => { ['don', 'dt', 'tra', 'von', 'phi', 'phiDuKien', 'thuan', 'rieng', 'laiBan', 'lai'].forEach(f => { a[f] += c[f]; }); return a; },
+    { don: 0, dt: 0, tra: 0, von: 0, phi: 0, phiDuKien: 0, thuan: 0, rieng: 0, laiBan: 0, lai: 0 });
+  const laiRong = T.lai - kk.chung;
+  const luongDang = kq.luong === 'dang', luongLoi = kq.luong?.loi;
 
-  const the = (ten, so, phu, m) => `<div style="flex:1 1 150px;background:var(--surface,#fff);border:1px solid var(--border);border-radius:10px;padding:10px 12px">
+  const the = (ten, so, phu, m) => `<div style="flex:1 1 140px;background:var(--surface,#fff);border:1px solid var(--border);border-radius:10px;padding:10px 12px">
       <div style="font-size:12px;color:var(--text2)">${ten}</div>
-      <div style="font-size:20px;font-weight:800;color:${m || 'var(--text)'};margin-top:2px">${so}</div>
+      <div style="font-size:${dt ? 18 : 20}px;font-weight:800;color:${m || 'var(--text)'};margin-top:2px">${so}</div>
       ${phu ? `<div style="font-size:12px;color:var(--text2);margin-top:2px">${phu}</div>` : ''}</div>`;
-  const dong = (ten, so, o2 = {}) => `<div style="display:flex;justify-content:space-between;gap:10px;padding:${o2.dam ? '8px' : '5px'} 0 ${o2.dam ? '8px' : '5px'} ${o2.lui ? 16 : 0}px;${o2.dam ? 'border-top:1px solid var(--border);font-weight:700;' : ''}font-size:${o2.lui ? 13 : 14}px">
-      <span style="${o2.lui ? 'color:var(--text2)' : ''}">${ten}</span><span style="white-space:nowrap;${o2.mau ? `color:${o2.mau}` : ''}">${so}</span></div>`;
   const khung = (tieuDe, noi) => `<div class="admin-block" style="margin-bottom:12px"><div style="font-weight:700;margin-bottom:8px">${tieuDe}</div>${noi}</div>`;
 
-  // Kết quả kinh doanh
-  const bang = dong('Doanh thu bán hàng', fmt(dtBan))
-    + (tra ? dong(`Khách trả hàng tại quầy (${kq.tra.so} phiếu)`, '−' + fmt(tra), { lui: true }) : '')
-    + dong('Doanh thu thuần', fmt(dtThuan), { dam: true })
-    + dong('Giá vốn hàng bán', '−' + fmt(von), { lui: true })
-    + dong('Lợi nhuận gộp', lnTien(laiBan) + ` <span style="font-weight:400;color:var(--text2)">(${lnPt(laiBan, dtThuan)})</span>`, { dam: true, mau: mau(laiBan) })
-    + dong(`Phí sàn${phiDuKien ? ` <span style="font-size:11px;color:#D97706">(${phiDuKien} đơn dùng phí dự kiến)</span>` : ''}`, '−' + fmt(phi), { lui: true })
-    + dong('Lãi sau phí sàn', lnTien(sauPhi), { dam: true, mau: mau(sauPhi) })
-    + dong(`Hàng hủy theo giá vốn (${kq.huy.so} phiếu)`, '−' + fmt(kq.huy.von), { lui: true })
-    + dong(`Xuất dùng nội bộ (${kq.dnb.so} phiếu)`, '−' + fmt(kq.dnb.von), { lui: true })
-    + dong('Chi phí sổ quỹ (mục đã tick bên dưới)', '−' + fmt(chiTinh), { lui: true })
-    + dong('Lương nhân viên' + (luongXong ? ` (${kq.luong.so} người)` : ''),
-        kq.luong === 'dang' ? '<span style="color:var(--text2)">đang tính...</span>'
-        : kq.luong?.loi ? `<span style="color:#DC2626" title="${escHtml(kq.luong.loi)}">không tính được</span>` : '−' + fmt(luong), { lui: true })
-    + `<div style="display:flex;justify-content:space-between;padding:10px 0 2px;border-top:2px solid var(--text);font-weight:800;font-size:17px">
-        <span>LÃI RÒNG</span><span style="color:${mau(laiRong)}">${lnTien(laiRong)} <span style="font-size:13px;font-weight:600">(${lnPt(laiRong, dtThuan)})</span></span></div>`;
-
-  // Theo kênh
-  const kenhHtml = `<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px;min-width:520px">
-      <tr style="color:var(--text2);text-align:right"><th style="text-align:left;padding:4px">Kênh</th><th>Đơn</th><th>Doanh thu</th><th>Giá vốn</th><th>Phí sàn</th><th>Lãi</th><th>Biên</th></tr>
-      ${ks.filter(x => x.don || x.dt || x.tra).map(x => { const d = x.dt - x.tra, l = d - x.von - x.phi;
-        return `<tr style="border-top:1px solid var(--border);text-align:right"><td style="text-align:left;padding:6px 4px;font-weight:600">${escHtml(x.ten)}</td>
-          <td>${x.don}</td><td>${fmt(d)}</td><td>${fmt(x.von)}</td><td>${x.phi ? fmt(x.phi) : '—'}</td>
-          <td style="font-weight:700;color:${mau(l)}">${lnTien(l)}</td><td>${lnPt(l, d)}</td></tr>`; }).join('')}
+  // 1. Kết quả kinh doanh 5 cột
+  const chon = (k) => lnKenhLoc === k ? 'background:#ECFDF5;' : '';
+  const td = (k, noi, them = '') => `<td style="padding:${dt ? '5px 3px' : '6px 6px'};text-align:right;white-space:nowrap;${chon(k)}${them}">${noi}</td>`;
+  const hang = (ten, f, o2 = {}) => `<tr style="border-top:1px solid var(--border);${o2.dam ? 'font-weight:800;' : ''}">
+      <td style="padding:${dt ? '5px 3px' : '6px 4px'};text-align:left;${o2.lui ? 'color:var(--text2);' : ''}">${ten}</td>
+      ${cot.map(c => td(c.k, f(c))).join('')}${td('tat', f(T, true), 'font-weight:700;')}</tr>`;
+  const tru = (n) => n ? lnS(-n) : '<span style="color:var(--text2)">—</span>';
+  const bang = `<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:${dt ? 12 : 13.5}px;${dt ? '' : 'min-width:560px'}">
+      <tr style="color:var(--text2)"><th style="text-align:left;padding:4px"></th>
+        ${cot.map(c => `<th onclick="lnChonKenh('${c.k}')" title="Bấm để xem Theo ngày / Nhóm / Mã của kênh này" style="text-align:right;padding:${dt ? '4px 3px' : '4px 6px'};cursor:pointer;color:${lnKenhLoc === c.k ? '#047857' : 'var(--text)'};text-decoration:underline dotted;${chon(c.k)}">${escHtml(c.ten)}</th>`).join('')}
+        <th onclick="lnChonKenh('tat')" style="text-align:right;padding:4px 6px;cursor:pointer;color:var(--text)">Tổng</th></tr>
+      ${hang('Số đơn', c => fmt(c.don))}
+      ${hang('Doanh thu', c => lnS(c.dt))}
+      ${hang(dt ? 'Hoàn / trả hàng' : 'Hoàn tiền / trả hàng', c => tru(c.tra), { lui: true })}
+      ${hang('Giá vốn', c => tru(c.von), { lui: true })}
+      ${hang('Phí sàn', c => tru(c.phi), { lui: true })}
+      ${hang('Chi phí riêng', c => tru(c.rieng), { lui: true })}
+      ${hang('LÃI CỦA KÊNH', c => `<span style="color:${mau(c.lai)}">${lnS(c.lai)}</span>`, { dam: true })}
+      ${hang('Biên %', c => lnPt(c.lai, c.thuan), { lui: true })}
+      ${hang('Lãi mỗi đơn', c => c.don ? lnS(c.lai / c.don) : '—', { lui: true })}
+      <tr style="border-top:1px solid var(--border)"><td style="padding:6px 4px;color:var(--text2)" colspan="${cot.length + 1}">Chi phí chung${luongDang ? ' <span style="font-size:11px">(lương đang tính...)</span>' : luongLoi ? ` <span style="font-size:11px;color:#DC2626" title="${escHtml(luongLoi)}">(không tính được lương)</span>` : ''}</td>${td('tat', tru(kk.chung), 'font-weight:700;')}</tr>
+      <tr style="border-top:2px solid var(--text);font-weight:800;font-size:${dt ? 14 : 16}px"><td style="padding:8px 4px" colspan="${cot.length + 1}">LÃI RÒNG <span style="font-size:12px;font-weight:600;color:var(--text2)">(${lnPt(laiRong, T.thuan)})</span></td>${td('tat', `<span style="color:${mau(laiRong)}">${lnS(laiRong)}</span>`)}</tr>
     </table></div>
-    <div style="font-size:12px;color:var(--text2);margin-top:6px">Lãi theo kênh = doanh thu − giá vốn − phí sàn (chưa trừ chi phí chung, lương).${kq.hoan || kq.huyDon ? ` Không tính ${kq.huyDon} đơn sàn hủy, ${kq.hoan} đơn chuyển hoàn.` : ''}</div>`;
+    <div style="font-size:12px;color:var(--text2);margin-top:6px;line-height:1.5">Lãi của kênh = doanh thu − hoàn tiền / trả hàng − giá vốn − phí sàn − chi phí riêng của kênh. Lãi ròng = tổng lãi các kênh − chi phí chung.
+      Bấm tên kênh để xem Theo ngày, Nhóm hàng, Mã hàng của kênh đó.${T.phiDuKien ? ` <span style="color:#D97706">${T.phiDuKien} đơn sàn dùng phí dự kiến.</span>` : ''}${kq.hoan || kq.huyDon ? ` Không tính ${kq.huyDon} đơn sàn hủy, ${kq.hoan} đơn chuyển hoàn.` : ''}</div>`;
 
-  // Theo ngày (lãi sau phí sàn, chưa trừ chi phí chung)
-  const cacNgay = Object.keys(kq.ngay).filter(Boolean).sort();
-  const laiNgay = cacNgay.map(d => { const n = kq.ngay[d]; return { d, dt: n.dt, l: n.dt - n.von - n.phi }; });
+  // 2. Theo ngày / nhóm / mã — lọc theo kênh đang chọn
+  const D = lnKenhLoc === 'tat' ? kq : (kq.K[lnKenhLoc] || { ngay: {}, nhom: {}, ma: {} });
+  const locHtml = `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:4px 0 10px">
+      <span style="font-size:12.5px;color:var(--text2)">Xem kênh:</span>
+      ${[['tat', 'Tất cả'], ...cot.map(c => [c.k, c.ten])].map(([k, ten]) => `<button class="sq-chip${lnKenhLoc === k ? ' on' : ''}" onclick="lnChonKenh('${k}')">${escHtml(ten)}</button>`).join('')}</div>`;
+  const tenLoc = lnKenhLoc === 'tat' ? '' : ` · ${escHtml(lnTenKenh(lnKenhLoc))}`;
+  const cacNgay = Object.keys(D.ngay).filter(Boolean).sort();
+  const laiNgay = cacNgay.map(d => { const n = D.ngay[d]; return { d, dt: n.dt, l: n.dt - n.von - n.phi }; });
   const maxL = Math.max(1, ...laiNgay.map(x => Math.abs(x.l)));
   const ngayHtml = laiNgay.length ? laiNgay.map(x => `<div style="display:flex;align-items:center;gap:8px;font-size:12.5px;padding:2px 0">
       <span style="width:40px;color:var(--text2)">${x.d.slice(8)}/${x.d.slice(5, 7)}</span>
       <div style="flex:1;height:14px;background:var(--bg);border-radius:4px;overflow:hidden">
         <div style="width:${Math.round(Math.abs(x.l) / maxL * 100)}%;height:100%;background:${x.l >= 0 ? '#22C55E' : '#EF4444'}"></div></div>
-      <span style="width:92px;text-align:right;font-weight:600;color:${mau(x.l)}">${lnTien(x.l)}</span>
-      <span style="width:92px;text-align:right;color:var(--text2)">${fmt(x.dt)}</span></div>`).join('')
-    + `<div style="font-size:12px;color:var(--text2);margin-top:6px">Cột xanh: lãi sau phí sàn trong ngày · số xám: doanh thu. Chi phí chung và lương chỉ tính cho cả tháng.</div>`
-    : '<p class="info-note">Chưa có đơn nào trong tháng.</p>';
-
-  // Nhóm hàng & mã hàng
-  const nhom = Object.entries(kq.nhom).filter(([, v]) => v.dt || v.sl).sort((a, b) => (b[1].dt - b[1].von) - (a[1].dt - a[1].von));
-  const nhomHtml = `<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px;min-width:460px">
-      <tr style="color:var(--text2);text-align:right"><th style="text-align:left;padding:4px">Nhóm hàng</th><th>SL</th><th>Doanh thu</th><th>Lãi gộp</th><th>Biên</th><th>Hàng hủy</th></tr>
-      ${nhom.map(([ten, v]) => { const l = v.dt - v.von; return `<tr style="border-top:1px solid var(--border);text-align:right">
-        <td style="text-align:left;padding:6px 4px">${escHtml(ten)}</td><td>${fmt(v.sl)}</td><td>${fmt(v.dt)}</td>
-        <td style="font-weight:700;color:${mau(l)}">${lnTien(l)}</td><td>${lnPt(l, v.dt)}</td>
-        <td style="color:#B45309">${kq.huy.theo[ten] ? fmt(kq.huy.theo[ten]) : '—'}</td></tr>`; }).join('')}
+      <span style="width:${dt ? 56 : 92}px;text-align:right;font-weight:600;color:${mau(x.l)}">${lnS(x.l)}</span>
+      <span style="width:${dt ? 56 : 92}px;text-align:right;color:var(--text2)">${lnS(x.dt)}</span></div>`).join('')
+    + `<div style="font-size:12px;color:var(--text2);margin-top:6px">Cột xanh: lãi sau phí sàn trong ngày · số xám: doanh thu. Chi phí và lương chỉ tính cho cả tháng.</div>`
+    : '<p class="info-note">Chưa có đơn nào.</p>';
+  const nhom = Object.entries(D.nhom).filter(([, v]) => v.dt || v.sl || v.phi).sort((a, b) => (b[1].dt - b[1].von - b[1].phi) - (a[1].dt - a[1].von - a[1].phi));
+  const coHuy = lnKenhLoc === 'tat';
+  const nhomHtml = `<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:${dt ? 12 : 13}px;${dt ? '' : 'min-width:520px'}">
+      <tr style="color:var(--text2);text-align:right"><th style="text-align:left;padding:4px">Nhóm hàng</th><th>SL</th><th>Doanh thu</th><th>Phí sàn</th><th>Lãi</th><th>Biên</th>${coHuy ? '<th>Hàng hủy</th>' : ''}</tr>
+      ${nhom.map(([ten, v]) => { const l = v.dt - v.von - v.phi; return `<tr style="border-top:1px solid var(--border);text-align:right">
+        <td style="text-align:left;padding:6px 4px">${escHtml(ten)}</td><td>${fmt(v.sl)}</td><td>${lnS(v.dt)}</td><td>${v.phi ? lnS(v.phi) : '—'}</td>
+        <td style="font-weight:700;color:${mau(l)}">${lnS(l)}</td><td>${lnPt(l, v.dt)}</td>
+        ${coHuy ? `<td style="color:#B45309">${kq.huy.theo[ten] ? lnS(kq.huy.theo[ten]) : '—'}</td>` : ''}</tr>`; }).join('')}
     </table></div>
-    <div style="font-size:12px;color:var(--text2);margin-top:6px">Lãi gộp nhóm = doanh thu − giá vốn (chưa trừ phí sàn).</div>`;
-  const maDs = Object.entries(kq.ma).filter(([, v]) => v.sl > 0 && !v.thieu && v.dt > 0).map(([ma, v]) => ({ ma, ...v, l: v.dt - v.von }));
+    <div style="font-size:12px;color:var(--text2);margin-top:6px">Lãi nhóm = doanh thu − giá vốn − phí sàn (phí của mỗi đơn chia cho từng món theo tiền hàng).</div>`;
+  const tatCaMa = Object.entries(D.ma);
+  const tm = tatCaMa.reduce((a, [, v]) => { a.dt += v.dt; a.von += v.von; a.phi += v.phi; return a; }, { dt: 0, von: 0, phi: 0 });
+  const maDs = tatCaMa.filter(([, v]) => v.sl > 0 && !v.thieu && v.dt > 0).map(([ma, v]) => ({ ma, ...v, l: v.dt - v.von - v.phi }));
   const dongMa = (x) => `<div style="display:flex;gap:8px;padding:5px 0;border-top:1px solid var(--border);font-size:13px">
       <div style="flex:1;min-width:0"><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escHtml(x.ten)}</div>
-        <div style="font-size:11px;color:var(--text2)">${escHtml(x.ma)} · bán ${fmt(x.sl)} · DT ${fmt(x.dt)}</div></div>
-      <div style="text-align:right"><b style="color:${mau(x.l)}">${lnTien(x.l)}</b><div style="font-size:11px;color:var(--text2)">${lnPt(x.l, x.dt)}</div></div></div>`;
+        <div style="font-size:11px;color:var(--text2)">${escHtml(x.ma)} · bán ${fmt(x.sl)} · DT ${lnS(x.dt)}${x.phi ? ' · phí ' + lnS(x.phi) : ''}</div></div>
+      <div style="text-align:right"><b style="color:${mau(x.l)}">${lnS(x.l)}</b><div style="font-size:11px;color:var(--text2)">${lnPt(x.l, x.dt)}</div></div></div>`;
   const topLai = [...maDs].sort((a, b) => b.l - a.l).slice(0, 10);
   const topThap = [...maDs].filter(x => x.l < x.dt * 0.15).sort((a, b) => (a.l / a.dt) - (b.l / b.dt)).slice(0, 10);
-  const maHtml = `<div style="display:flex;gap:14px;flex-wrap:wrap">
+  const maHtml = `<div style="font-size:12.5px;color:var(--text2);margin-bottom:8px" id="ln-tong-ma">Tổng ${fmt(tatCaMa.length)} mã: doanh thu ${lnS(tm.dt)} − giá vốn ${lnS(tm.von)} − phí sàn ${lnS(tm.phi)} = lãi <b style="color:${mau(tm.dt - tm.von - tm.phi)}">${lnS(tm.dt - tm.von - tm.phi)}</b></div>
+    <div style="display:flex;gap:14px;flex-wrap:wrap">
       <div style="flex:1 1 280px"><div style="font-size:13px;font-weight:700;margin-bottom:4px">Top 10 mã lãi nhiều nhất</div>${topLai.map(dongMa).join('') || '<p class="info-note">—</p>'}</div>
       <div style="flex:1 1 280px"><div style="font-size:13px;font-weight:700;margin-bottom:4px;color:#B91C1C">Mã lỗ / biên dưới 15%</div>${topThap.map(dongMa).join('') || '<p class="info-note">Không có mã nào.</p>'}</div>
     </div>`;
 
-  // Chi phí sổ quỹ — tick mục nào tính vào chi phí
-  const chiHtml = lnChiDs.length ? lnChiDs.map(([dm, v], i) => `<label style="display:flex;align-items:center;gap:10px;padding:6px 0;border-top:1px solid var(--border);font-size:13.5px;cursor:pointer">
-      <input type="checkbox" ${lnTinhDm(dm) ? 'checked' : ''} onchange="lnDoiTinhChi(${i},this.checked)" style="width:18px;height:18px;margin:0">
-      <span style="flex:1;${lnTinhDm(dm) ? '' : 'color:var(--text2);text-decoration:line-through'}">${escHtml(dm)} <span style="font-size:11px;color:var(--text2)">· ${v.so} phiếu${v.phanBo ? ` (${v.phanBo} chia tháng)` : ''}</span></span>
-      <b>${fmt(v.tien)}</b></label>`).join('')
-    + `<div style="font-size:12px;color:var(--text2);margin-top:6px">Bỏ tick khoản không phải chi phí kinh doanh (VD điều chỉnh quỹ, trả nợ thẻ đã ghi chi phí ở chỗ khác). Lựa chọn được nhớ cho các tháng sau. Tiền trả nhà cung cấp không nằm ở đây vì đã tính trong giá vốn. Phiếu chi chia nhiều tháng chỉ tính phần của tháng này.</div>${kq.chiaLoi ? '<div style="font-size:12px;color:#B45309;margin-top:4px">⚠️ Không tải được phiếu chia tháng — đang tính đủ số tiền ở tháng chi.</div>' : ''}`
-    : '<p class="info-note">Tháng này chưa có phiếu chi nào.</p>';
+  // 3. Chi phí: mỗi khoản 5 ô tick (Chung | Cửa hàng | Shopee | TikTok | Lazada)
+  const COT_T = ['chung', ...LN_KENH_ID];
+  const luoi = `display:grid;grid-template-columns:minmax(0,1fr) repeat(5,${dt ? 34 : 64}px);align-items:center;gap:${dt ? 2 : 6}px`;
+  const oTick = (gt, onch) => COT_T.map(k => { const t = lnTachGt(gt), bat = k === 'chung' ? t.chung : t.ds.includes(k);
+    return `<label style="display:flex;justify-content:center;cursor:pointer;padding:4px 0"><input type="checkbox" ${bat ? 'checked' : ''} onchange="${onch(k)}" style="width:18px;height:18px;margin:0"></label>`; }).join('');
+  const moTa = (x) => {
+    const phan = Object.entries(x.chia).filter(([, v]) => v), ten = (k) => dt ? LN_KENH_NGAN[k] : lnTenKenh(k);
+    let m;
+    if (x.xChung && !phan.length && !x.xBo) m = 'Chung — chỉ trừ ở cột Tổng';
+    else if (!x.xChung && !x.xBo && phan.length === 1) m = `Tính hết cho ${lnTenKenh(phan[0][0])}`;
+    else if (!x.xChung && !phan.length) m = 'không tính';
+    else m = [x.xChung ? `Chung ${lnS(x.xChung)}` : '', ...phan.map(([k, v]) => `${ten(k)} ${lnS(v)}`), x.xBo ? `<span style="color:#B45309">không tính ${lnS(x.xBo)}</span>` : ''].filter(Boolean).join(' · ');
+    return m + (x.coRieng ? ' · <span style="color:#7C3AED">có phiếu tick riêng</span>' : '');
+  };
+  let nhomTruoc = '';
+  const chiHtml = kk.ds.length ? `<div style="${luoi};font-size:${dt ? 10.5 : 12}px;color:var(--text2);font-weight:600;padding-bottom:4px;position:sticky;top:0;background:var(--surface,#fff)">
+      <div>Khoản chi</div>${COT_T.map(k => `<div style="text-align:center">${dt ? LN_KENH_NGAN[k] : (k === 'chung' ? 'Chung' : lnTenKenh(k))}</div>`).join('')}</div>`
+    + kk.ds.map((x, i) => {
+      const dau = x.nhom !== nhomTruoc ? `<div style="font-size:12px;font-weight:700;color:var(--text2);margin:10px 0 2px">${escHtml(x.nhom)}</div>` : ''; nhomTruoc = x.nhom;
+      const tat = !x.xChung && !Object.keys(x.chia).length;
+      const ds = x.phieu?.length && lnMoKhoan[x.key] ? x.phieu.map((p, j) => { const g = lnGtPhieu(p.id);
+        return `<div style="${luoi};padding:3px 0 3px 12px;border-top:1px dashed var(--border);font-size:12px">
+          <div style="min-width:0"><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${cntDM(p.ngay)} · ${escHtml(p.ma)}${p.chia ? ` · tháng ${p.chia}` : ''}${p.gc ? ' · ' + escHtml(p.gc) : ''}</div>
+            <div style="color:var(--text2)">${lnS(p.tien)}${g != null ? ` · <span style="color:#7C3AED">tick riêng</span> <a href="javascript:void 0" onclick="lnBoRieng(${i},${j})" style="color:var(--text2)">theo khoản</a>` : ''}</div></div>
+          ${oTick(g ?? x.gt, (k) => `lnTickPhieu(${i},${j},'${k}',this.checked)`)}</div>`; }).join('') : '';
+      return dau + `<div style="${luoi};padding:5px 0;border-top:1px solid var(--border);font-size:13px">
+        <div style="min-width:0"><div style="${tat ? 'color:var(--text2);text-decoration:line-through' : ''}">${escHtml(x.ten)}${x.so ? ` <span style="font-size:11px;color:var(--text2)">· ${x.phieu?.length ? `<a href="javascript:void 0" onclick="lnMoPhieu(${i})" style="color:var(--text2)">${x.so} phiếu ${lnMoKhoan[x.key] ? '▾' : '▸'}</a>` : x.so + ' phiếu'}${x.phanBo ? ` (${x.phanBo} chia tháng)` : ''}</span>` : ''}</div>
+          <div style="font-size:11.5px;color:var(--text2)"><b style="color:var(--text)">${lnS(x.tien)}</b> · ${moTa(x)}</div></div>
+        ${oTick(x.gt, (k) => `lnTick(${i},'${k}',this.checked)`)}</div>` + ds;
+    }).join('')
+    + `<div style="font-size:12px;color:var(--text2);margin-top:8px;line-height:1.5">Không tick: không tính · tick 1 kênh: tính hết cho kênh đó · tick 2 kênh trở lên: chia theo số đơn của các kênh được tick
+      (${LN_KENH.map(([k, ten]) => `${ten} ${fmt(kk.soDon[k])}`).join(' / ')} đơn) · tick Chung: chỉ trừ ở cột Tổng. Lựa chọn được nhớ cho các tháng sau; bấm “n phiếu” để tick riêng từng phiếu.
+      Tiền trả nhà cung cấp không nằm ở đây vì đã tính trong giá vốn. Phiếu chi chia nhiều tháng chỉ tính phần của tháng này.</div>
+      ${kq.chiaLoi ? '<div style="font-size:12px;color:#B45309;margin-top:4px">⚠️ Không tải được phiếu chia tháng — đang tính đủ số tiền ở tháng chi.</div>' : ''}
+      ${luongDang ? '<div style="font-size:12px;color:var(--text2);margin-top:4px">Lương nhân viên đang tính...</div>' : ''}`
+    : '<p class="info-note">Tháng này chưa có khoản chi phí nào.</p>';
 
   // Thiếu giá vốn
   const thieu = [...kq.thieuVon.entries()].sort((a, b) => b[1].dt - a[1].dt);
@@ -9352,19 +9481,20 @@ function lnVe() {
       <div style="margin-top:4px;color:#92400E">${thieu.slice(0, 12).map(([ma, v]) => `${escHtml(v.ten)} (${fmt(v.sl)})`).join(' · ')}${thieu.length > 12 ? ' …' : ''}</div></div>` : '';
 
   o.innerHTML = `
+    ${dt ? '<div style="font-size:12px;color:var(--text2);margin-bottom:8px">Số tiền theo triệu đồng — bấm vào số để xem đủ.</div>' : ''}
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
-      ${the('Doanh thu thuần', fmt(dtThuan), `${tong('don')} đơn`)}
-      ${the('Lãi sau phí sàn', lnTien(sauPhi), 'Biên ' + lnPt(sauPhi, dtThuan), mau(sauPhi))}
-      ${the('Chi phí & lương', fmt(tongChi), kq.luong === 'dang' ? 'lương đang tính...' : 'hủy, nội bộ, sổ quỹ, lương')}
-      ${the('Lãi ròng', lnTien(laiRong), 'Biên ' + lnPt(laiRong, dtThuan), mau(laiRong))}
+      ${the('Doanh thu thuần', lnS(T.thuan), `${fmt(T.don)} đơn`)}
+      ${the('Lãi các kênh', lnS(T.lai), 'Biên ' + lnPt(T.lai, T.thuan), mau(T.lai))}
+      ${the('Chi phí chung', lnS(kk.chung), luongDang ? 'lương đang tính...' : 'chỉ trừ ở cột Tổng')}
+      ${the('Lãi ròng', lnS(laiRong), 'Biên ' + lnPt(laiRong, T.thuan), mau(laiRong))}
     </div>
     ${thieuHtml}
     ${khung('Kết quả kinh doanh', bang)}
-    ${khung('Theo kênh bán', kenhHtml)}
-    ${khung('Theo ngày', ngayHtml)}
-    ${khung('Theo nhóm hàng', nhomHtml)}
-    ${khung('Theo mã hàng', maHtml)}
-    ${khung('Chi phí sổ quỹ', chiHtml)}
+    ${locHtml}
+    ${khung('Theo ngày' + tenLoc, ngayHtml)}
+    ${khung('Theo nhóm hàng' + tenLoc, nhomHtml)}
+    ${khung('Theo mã hàng' + tenLoc, maHtml)}
+    ${khung('Chi phí', chiHtml)}
     <p style="font-size:12px;color:var(--text2);line-height:1.5">Cách tính: giá vốn theo giá vốn hiện tại của từng mã (combo cộng từ thành phần, hàng tặng vẫn tính vốn).
       Đơn sàn tính theo ngày đặt, phí sàn lấy phí thật; TikTok / Lazada chưa có phí thật thì dùng phí dự kiến trong Thiết lập › Hệ thống.
       Lương theo Bảng lương${kq.thang === new Date().toLocaleDateString('sv-SE').slice(0, 7) ? ' (tháng đang chạy: tạm tính tới hôm nay)' : ''}.</p>`;
@@ -11304,7 +11434,7 @@ window.dhXacNhanHuyChi = async function(donId, maPC, gop) {
 // ==========================================================================
 const SQ_HM = { ...SQ_HANG_MUC, ban_hang: 'Bán hàng', tra_hang: 'Trả hàng', coc: 'Tiền cọc', hoan_coc: 'Hoàn cọc',
   thu_khac: 'Thu khác', thu_no: 'Thu nợ khách', chi_khac: 'Chi khác', tra_vay: 'Trả nợ vay', nhan_vay: 'Nhận tiền vay', tra_the: 'Thanh toán thẻ', hoan_ung: 'Nhân viên hoàn tiền', noi_bo: 'Quỹ đầu ca / giao nhận nội bộ' };
-const SQ_DM_GOI_Y = ['Phí ship', 'Mua đồ dùng cửa hàng', 'Mua thức ăn cá', 'Mua vật tư', 'Điện nước', 'Ăn uống', 'Tiền thối khách', 'Khác'];
+const SQ_DM_GOI_Y = ['Phí ship', 'Đồ đóng gói', 'Mua đồ dùng cửa hàng', 'Mua thức ăn cá', 'Mua vật tư', 'Điện nước', 'Ăn uống', 'Tiền thối khách', 'Khác'];
 // Chỉ Admin xem phiếu thu-chi của mọi người; ai được bật Sổ quỹ chỉ xem phiếu do chính mình tạo
 const sqXemHet = () => currentUserData?.role === 'admin';
 const sqTien = (s) => Number(String(s || '').replace(/[^0-9]/g, '')) || 0;
@@ -11575,7 +11705,7 @@ window.kvXacNhanHuy = async function(id, maPC) {
 // v932: Chốt sao kê bằng nút — khi ngân hàng báo sao kê thì bấm "Chốt sao kê" (chọn ngày chốt, hạn thanh toán).
 // Quẹt đến hết ngày chốt thuộc sao kê đó; quẹt sau ngày chốt sang kỳ sau. Phải trả kỳ này = dư nợ hiện tại − quẹt sau ngày chốt
 // (tức dư nợ ngày chốt − đã trả sau chốt). Ngày cần thanh toán của thẻ dùng làm hạn mặc định khi chốt. Lịch sử chốt lưu ở thẻ (saoKe).
-const CNT_LOAI = { vat_tu: 'Vật tư', quang_cao: 'Quảng cáo', phi_lai: 'Phí và lãi thẻ', chi_khac: 'Chi khác', nhap_hang: 'Nhập hàng' };
+const CNT_LOAI = { vat_tu: 'Vật tư', dong_goi: 'Đồ đóng gói', quang_cao: 'Quảng cáo', phi_lai: 'Phí và lãi thẻ', chi_khac: 'Chi khác', nhap_hang: 'Nhập hàng' };
 let cntDs = null, cntLuc = 0, cntCachTra = 'chuyenkhoan', cntLoaiQuet = 'vat_tu';
 async function cntTai(ep) {
   if (!ep && cntDs && Date.now() - cntLuc < 60000) return cntDs;
@@ -35362,7 +35492,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v933</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v934</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -35420,7 +35550,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v933</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v934</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -35470,7 +35600,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v933</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v934</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -35487,7 +35617,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v933</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v934</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
