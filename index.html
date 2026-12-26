@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 932;
+  const APP_VERSION = 933;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -8825,6 +8825,8 @@ async function lnTai(thang) {
     getDocs(query(collection(db, 'so_quy'), where('ngay', '>=', dauS), where('ngay', '<=', cuoiS), limit(10000))),
     getDoc(doc(db, 'cau_hinh', 'loi_nhuan')).catch(() => null)
   ]);
+  // v933: phiếu chi chia cho nhiều tháng (mọi tháng) — lỗi truy vấn thì tính đủ ở tháng chi như cũ và báo
+  const sChia = await getDocs(query(collection(db, 'so_quy'), where('chiaThang', '>', 1), limit(3000))).catch(e => { console.warn('[LN chia tháng]', e.message); return null; });
   lnCfg = sCfg?.exists?.() ? sCfg.data() : { tinh: {} };
 
   const skuMa = new Map();
@@ -8913,15 +8915,27 @@ async function lnTai(thang) {
     (p.items || []).forEach(h => { const g = gv(h.sku); if (g != null) kq.dnb.von += g * (Number(h.sl) || 0); });
   });
   // 6. Chi phí sổ quỹ (phiếu chi còn hiệu lực)
+  const themChi = (p, tien, phanBo) => {
+    const dm = lnDmChi(p); if (!dm || !tien) return;
+    const o = kq.chi[dm] || (kq.chi[dm] = { tien: 0, so: 0 });
+    o.tien += tien; o.so++; if (phanBo) o.phanBo = (o.phanBo || 0) + 1;
+  };
   sSq.docs.forEach(x => {
     const p = x.data();
     if (p.loai !== 'chi' || p.trangThai !== 'hieu_luc') return;
-    const dm = lnDmChi(p); if (!dm) return;
-    const tien = p.thamChieu?.loai === 'khoan_vay' ? (Number(p.lai) || 0) : (Number(p.soTien) || 0);
-    if (!tien) return;
-    const o = kq.chi[dm] || (kq.chi[dm] = { tien: 0, so: 0 });
-    o.tien += tien; o.so++;
+    if (sChia && Number(p.chiaThang) > 1 && p.thamChieu?.loai !== 'khoan_vay') return;   // v933: tính ở phần chia tháng bên dưới
+    themChi(p, p.thamChieu?.loai === 'khoan_vay' ? (Number(p.lai) || 0) : (Number(p.soTien) || 0));
   });
+  // v933: phiếu chi chia nhiều tháng — mỗi tháng tính số tiền / số tháng, bắt đầu từ tháng chi (tháng cuối nhận phần lẻ)
+  if (sChia) sChia.docs.forEach(x => {
+    const p = x.data(), n = Math.floor(Number(p.chiaThang) || 1);
+    if (p.loai !== 'chi' || p.trangThai !== 'hieu_luc' || n < 2 || p.thamChieu?.loai === 'khoan_vay') return;
+    const k = sqSoThangTu(String(p.ngay || ''), thang);
+    if (k == null || k < 0 || k >= n) return;
+    const { moi, cuoi } = sqChiaMoiThang(Number(p.soTien) || 0, n);
+    themChi(p, k === n - 1 ? cuoi : moi, true);
+  });
+  else kq.chiaLoi = true;
   return kq;
 }
 
@@ -9326,9 +9340,9 @@ function lnVe() {
   // Chi phí sổ quỹ — tick mục nào tính vào chi phí
   const chiHtml = lnChiDs.length ? lnChiDs.map(([dm, v], i) => `<label style="display:flex;align-items:center;gap:10px;padding:6px 0;border-top:1px solid var(--border);font-size:13.5px;cursor:pointer">
       <input type="checkbox" ${lnTinhDm(dm) ? 'checked' : ''} onchange="lnDoiTinhChi(${i},this.checked)" style="width:18px;height:18px;margin:0">
-      <span style="flex:1;${lnTinhDm(dm) ? '' : 'color:var(--text2);text-decoration:line-through'}">${escHtml(dm)} <span style="font-size:11px;color:var(--text2)">· ${v.so} phiếu</span></span>
+      <span style="flex:1;${lnTinhDm(dm) ? '' : 'color:var(--text2);text-decoration:line-through'}">${escHtml(dm)} <span style="font-size:11px;color:var(--text2)">· ${v.so} phiếu${v.phanBo ? ` (${v.phanBo} chia tháng)` : ''}</span></span>
       <b>${fmt(v.tien)}</b></label>`).join('')
-    + `<div style="font-size:12px;color:var(--text2);margin-top:6px">Bỏ tick khoản không phải chi phí kinh doanh (VD điều chỉnh quỹ, trả nợ thẻ đã ghi chi phí ở chỗ khác). Lựa chọn được nhớ cho các tháng sau. Tiền trả nhà cung cấp không nằm ở đây vì đã tính trong giá vốn.</div>`
+    + `<div style="font-size:12px;color:var(--text2);margin-top:6px">Bỏ tick khoản không phải chi phí kinh doanh (VD điều chỉnh quỹ, trả nợ thẻ đã ghi chi phí ở chỗ khác). Lựa chọn được nhớ cho các tháng sau. Tiền trả nhà cung cấp không nằm ở đây vì đã tính trong giá vốn. Phiếu chi chia nhiều tháng chỉ tính phần của tháng này.</div>${kq.chiaLoi ? '<div style="font-size:12px;color:#B45309;margin-top:4px">⚠️ Không tải được phiếu chia tháng — đang tính đủ số tiền ở tháng chi.</div>' : ''}`
     : '<p class="info-note">Tháng này chưa có phiếu chi nào.</p>';
 
   // Thiếu giá vốn
@@ -12125,6 +12139,7 @@ function sqVeDs() {
     if (p.trangThai === 'cho_thu') nhan.push('<span class="sq-nhan vang">Chờ thu</span>');
     if (p.duyet?.trangThai === 'cho_duyet' && !huy) nhan.push('<span class="sq-nhan vang">Chờ duyệt</span>');
     if (p.duyet?.trangThai === 'tu_choi') nhan.push('<span class="sq-nhan do">Từ chối</span>');
+    if (p.loai === 'chi' && Number(p.chiaThang) > 1 && !huy) nhan.push(`<span class="sq-nhan xam">Chia ${p.chiaThang} tháng</span>`);
     return `<div class="sq-dong${huy ? ' huy' : ''}" onclick="sqXem('${p.id}')">
       <div class="sq-bieu ${noiBo ? 'nb' : thu ? 'thu' : 'chi'}">${noiBo ? '⇄' : thu ? '+' : '−'}</div>
       <div style="flex:1;min-width:0">
@@ -12173,6 +12188,7 @@ window.sqXem = function(id) {
     ${p.khongTinhNo ? dong('', '<span style="font-size:11.5px;color:var(--text2)">Phiếu cũ đổi thành thanh toán thẻ — không trừ dư nợ thẻ</span>') : ''}
     ${p.cach !== 'tienmat' && p.cach !== 'the' && typeof ttTenTk === 'function' ? dong('Tài khoản', escHtml(ttTenTk(p.tk || ''))) : ''}
     ${dong('Danh mục', escHtml(sqNhan(p)))}
+    ${p.loai === 'chi' && Number(p.chiaThang) > 1 ? dong('Chia chi phí', `${p.chiaThang} tháng<div style="font-weight:400;font-size:11.5px;color:var(--text2)">${sqChiaChu(Number(p.soTien) || 0, p.chiaThang, String(p.ngay || '').slice(0, 7))}</div>`) : ''}
     ${dong(thu ? 'Người nộp' : 'Người nhận', escHtml(p.doiTac?.ten || ''))}
     ${dong('Người tạo', escHtml(p.nguoi?.ten || ''))}
     ${dong('Thời gian', sqGioChu(p.luc, true))}
@@ -12241,11 +12257,28 @@ function sqFormTkVaNgay(p) {
       <input id="sq-luc" type="datetime-local" value="${goc || sqLucO(null)}" data-goc="${goc || sqLucO(null)}" max="${sqLucO(null)}"></div>` : '';
   return tkO + ngayO;
 }
+// v933: chia chi phí cho nhiều tháng — quỹ vẫn trừ đủ ngày chi, báo cáo Lợi nhuận mỗi tháng tính số tiền / số tháng từ tháng chi
+const sqThangCong = (thang, k) => { const [y, m] = thang.split('-').map(Number); const d = new Date(y, m - 1 + k, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
+const sqThangChu = (thang) => String(thang || '').split('-').reverse().join('/');
+function sqSoThangTu(ngay, thang) { const a = String(ngay || '').slice(0, 7); if (!/^\d{4}-\d{2}$/.test(a) || !/^\d{4}-\d{2}$/.test(thang)) return null; return (Number(thang.slice(0, 4)) - Number(a.slice(0, 4))) * 12 + Number(thang.slice(5, 7)) - Number(a.slice(5, 7)); }
+function sqChiaMoiThang(tien, n) { n = Math.max(1, Math.floor(Number(n) || 1)); const moi = Math.floor((Number(tien) || 0) / n); return { moi, cuoi: (Number(tien) || 0) - moi * (n - 1) }; }
+function sqChiaChu(tien, n, thangDau) {
+  n = Math.floor(Number(n) || 1); if (n < 2 || !tien || !thangDau) return '';
+  const { moi, cuoi } = sqChiaMoiThang(tien, n);
+  return `Mỗi tháng ${fmt(moi)}đ${cuoi !== moi ? ` (tháng cuối ${fmt(cuoi)}đ)` : ''} · từ ${sqThangChu(thangDau)} đến hết ${sqThangChu(sqThangCong(thangDau, n - 1))}`;
+}
+window.sqGhiChia = function() {
+  const g = document.getElementById('sq-chia-ghi'); if (!g) return;
+  const n = parseInt(document.getElementById('sq-chia')?.value, 10) || 1, tien = sqTien(document.getElementById('sq-tien')?.value);
+  const oLuc = document.getElementById('sq-luc');
+  const thang = (oLuc?.value ? oLuc.value.slice(0, 7) : '') || String(sqSoan?.goc?.ngay || '').slice(0, 7) || ngayLocal().slice(0, 7);
+  g.textContent = n > 1 ? (sqChiaChu(tien, n, thang) || `Chia ${n} tháng từ ${sqThangChu(thang)}`) + '. Quỹ vẫn trừ đủ ngày chi.' : 'Tính hết vào chi phí tháng chi. Nhập số tháng > 1 để chia đều cho báo cáo Lợi nhuận (VD: phần mềm trả trước 1 năm).';
+};
 function sqFormPhieu(p) {
   const goiY = [...new Set([...sqDs.map(x => x.danhMuc).filter(Boolean), ...SQ_DM_GOI_Y])].slice(0, 30);
   return `
     <div class="field"><label>Số tiền</label>
-      <input id="sq-tien" type="text" inputmode="numeric" value="${p.soTien ? fmt(p.soTien) : ''}" oninput="dhDinhDangTien(this)" style="font-size:20px;font-weight:700;text-align:right"></div>
+      <input id="sq-tien" type="text" inputmode="numeric" value="${p.soTien ? fmt(p.soTien) : ''}" oninput="dhDinhDangTien(this);sqGhiChia()" style="font-size:20px;font-weight:700;text-align:right"></div>
     <div class="field"><label>Hình thức</label>
       <div class="sq-hai"><button id="sq-c-tm" class="${sqSoan.cach === 'tienmat' ? 'on' : ''}" onclick="sqDatCach('tienmat')">Tiền mặt</button>
       ${sqSoan.loai === 'chi' && currentUserData?.role !== 'admin' ? '' : `<button id="sq-c-ck" class="${sqSoan.cach === 'chuyenkhoan' ? 'on' : ''}" onclick="sqDatCach('chuyenkhoan')">Chuyển khoản</button>`}
@@ -12255,6 +12288,9 @@ function sqFormPhieu(p) {
     <div class="field"><label>Danh mục</label>
       <input id="sq-dm" list="sq-dm-ds" maxlength="60" value="${escHtml(p.danhMuc || '')}" placeholder="VD: Phí ship, Mua đồ dùng...">
       <datalist id="sq-dm-ds">${goiY.map(x => `<option value="${escHtml(x)}">`).join('')}</datalist></div>
+    ${sqSoan.loai === 'chi' && currentUserData?.role === 'admin' ? `<div class="field"><label>Chia cho mấy tháng</label>
+      <input id="sq-chia" type="number" inputmode="numeric" min="1" max="60" value="${Math.max(1, Number(p.chiaThang) || 1)}" oninput="sqGhiChia()" onchange="sqGhiChia()" style="max-width:110px;text-align:center;font-weight:700">
+      <div id="sq-chia-ghi" class="sq-ghi"></div></div>` : ''}
     <div class="field"><label>${sqSoan.loai === 'thu' ? 'Người nộp' : 'Người nhận'} (không bắt buộc)</label>
       <input id="sq-dt" maxlength="80" value="${escHtml(p.doiTac?.ten || '')}" placeholder="${sqSoan.loai === 'thu' ? 'VD: tên người nộp' : 'VD: shipper GHN, cửa hàng ABC'}"></div>
     <div class="field"><label>Ghi chú</label><input id="sq-gc" maxlength="300" value="${escHtml(p.ghiChu || '')}"></div>
@@ -12286,7 +12322,7 @@ window.sqMoTao = async function(loai, giuUid, giuTen) {
     giuUid && giuUid !== currentUser.uid ? `Trừ vào tiền mặt ${escHtml(giuTen || 'nhân viên')} đang giữ` : loai === 'chi' ? 'Chi từ tiền mặt bạn đang giữ (ship, mua đồ...) — quản lý duyệt sau' : 'Thu tiền vào quỹ ngoài bán hàng', sqFormPhieu({}),
     `<button class="btn-outline" style="flex:1" onclick="document.getElementById('sq-tao').style.display='none'">Hủy</button>
      <button class="${loai === 'thu' ? 'btn-g' : 'btn-r'}" id="sq-nut-luu" style="flex:1;margin:0" onclick="sqLuu()">Lưu phiếu ${loai}</button>`);
-  ddbCanhGiua('sq-tao');
+  ddbCanhGiua('sq-tao'); sqGhiChia();
   setTimeout(() => document.getElementById('sq-tien')?.focus(), 60);
 };
 window.sqMoSua = function(id) {
@@ -12296,7 +12332,7 @@ window.sqMoSua = function(id) {
   ddbMoKhung('sq-tao', `Sửa ${escHtml(p.maPhieu || p.id)}`, 'Phiếu thuộc ca đã kết thì chỉ sửa được danh mục, ghi chú, ảnh', sqFormPhieu(p),
     `<button class="btn-outline" style="flex:1" onclick="document.getElementById('sq-tao').style.display='none'">Hủy</button>
      <button class="btn-g" id="sq-nut-luu" style="flex:1;margin:0" onclick="sqLuu()">Lưu thay đổi</button>`);
-  ddbCanhGiua('sq-tao'); sqVeAnh();
+  ddbCanhGiua('sq-tao'); sqVeAnh(); sqGhiChia();
 };
 window.sqLuu = async function() {
   const s = sqSoan; if (!s) return;
@@ -12320,6 +12356,8 @@ window.sqLuu = async function() {
     const duLieu = { soTien, cach: s.cach, danhMuc, doiTac: document.getElementById('sq-dt')?.value || '', ghiChu: document.getElementById('sq-gc')?.value || '', anh };
     if (String(s.cach || '').startsWith('the:')) { duLieu.cach = 'the'; duLieu.theId = s.cach.slice(4); }   // v926: quẹt thẻ
     if (s.id && s.goc?.cach === 'the') delete duLieu.cach;
+    const oChia = document.getElementById('sq-chia');   // v933: chia chi phí cho nhiều tháng (chỉ Admin, phiếu chi)
+    if (oChia && s.loai === 'chi') { const n = Number(oChia.value || 1); if (!Number.isInteger(n) || n < 1 || n > 60) throw new Error('Chia cho 1 đến 60 tháng'); if (!s.id || n !== Math.max(1, Number(s.goc?.chiaThang) || 1)) duLieu.chiaThang = n; }
     const oLuc = document.getElementById('sq-luc');
     if (oLuc && oLuc.value && oLuc.value !== oLuc.dataset.goc) { const ms = new Date(oLuc.value).getTime(); if (!ms || ms > Date.now() + 300000) throw new Error('Ngày giờ phiếu không hợp lệ'); duLieu.luc = new Date(ms).toISOString(); }
     const oTk = document.getElementById('sq-tk');
@@ -35324,7 +35362,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v932</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v933</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -35382,7 +35420,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v932</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v933</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -35432,7 +35470,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v932</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v933</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -35449,7 +35487,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v932</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v933</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
