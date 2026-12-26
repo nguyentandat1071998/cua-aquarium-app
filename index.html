@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 928;
+  const APP_VERSION = 929;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -11558,6 +11558,8 @@ window.kvXacNhanHuy = async function(id, maPC) {
 // Quẹt thẻ = phiếu chi hình thức thẻ: quỹ không đổi. Vật tư / Quảng cáo / Phí và lãi thẻ / Chi khác tính chi phí ngày quẹt,
 // Nhập hàng không tính (đã nằm trong giá vốn). Thanh toán thẻ = phiếu chi từ quỹ, không tính chi phí lần nữa.
 // Phiếu chi tay và Thanh toán trong đơn đặt hàng chọn được thẻ ở ô Hình thức. Trước hạn trả 3 ngày: ghi việc vào Việc cần làm.
+// v929: mỗi thẻ cài ngày cần thanh toán hàng tháng -> app tự tính hạn kỳ tới (đã thanh toán kỳ này thì sang tháng sau);
+// số phải trả nhập theo sao kê gắn với kỳ (kyPhaiTra) — sang kỳ mới mà chưa nhập thì hiện 'chưa nhập'.
 const CNT_LOAI = { vat_tu: 'Vật tư', quang_cao: 'Quảng cáo', phi_lai: 'Phí và lãi thẻ', chi_khac: 'Chi khác', nhap_hang: 'Nhập hàng' };
 let cntDs = null, cntLuc = 0, cntCachTra = 'chuyenkhoan', cntLoaiQuet = 'vat_tu';
 async function cntTai(ep) {
@@ -11567,8 +11569,23 @@ async function cntTai(ep) {
 const cntTim = (id) => (cntDs || []).find(t => t.id === id);
 function cntConNgay(han) { if (!/^\d{4}-\d{2}-\d{2}$/.test(String(han || ''))) return null; const d = new Date(han + 'T00:00:00'), nay = new Date(); nay.setHours(0, 0, 0, 0); return Math.round((d - nay) / 86400000); }
 function cntHanChu(han) { const n = cntConNgay(han); if (n == null) return ''; const d = han.split('-').reverse().slice(0, 2).join('/'); return n > 0 ? `${d} (còn ${n} ngày)` : n === 0 ? `${d} (hôm nay)` : `${d} (quá ${-n} ngày)`; }
-const cntCanTra = (t) => Number(t.phaiTraKy) > 0 || Number(t.duNo) > 0;
-const cntGap = (t) => t.hanTra && cntCanTra(t) && cntConNgay(t.hanTra) <= 3;
+// Hạn kỳ tới: ngày cần thanh toán của tháng này; đã thanh toán (từ 20 ngày trước hạn) hoặc thẻ mới thêm sau hạn -> tháng sau
+function cntHanKy(t) {
+  const d = Number(t?.ngayTT) || 0;
+  if (!d) return /^\d{4}-\d{2}-\d{2}$/.test(String(t?.hanTra || '')) ? t.hanTra : '';
+  const nay = new Date();
+  const thang = (y, m) => ngayLocal(new Date(y, m, Math.min(d, new Date(y, m + 1, 0).getDate())));
+  let han = thang(nay.getFullYear(), nay.getMonth());
+  const traCuoi = (t.giaoDich || []).filter(x => x.hangMuc === 'tra_the' && x.trangThai === 'hieu_luc' && !x.khongTinhNo).map(x => String(x.ngay || '')).sort().pop() || '';
+  const moc = ngayLocal(new Date(new Date(han + 'T00:00:00').getTime() - 20 * 86400000));
+  const tao = t.taoLuc && !isNaN(new Date(t.taoLuc)) ? ngayLocal(new Date(t.taoLuc)) : '';
+  if (traCuoi ? traCuoi >= moc : (tao && tao > han)) han = thang(nay.getFullYear(), nay.getMonth() + 1);
+  return han;
+}
+// Số phải trả của kỳ đang tới (nhập theo sao kê); sang kỳ mới mà chưa nhập lại thì coi như chưa có
+const cntPhaiTra = (t) => (!t.ngayTT || t.kyPhaiTra === cntHanKy(t)) ? (Number(t.phaiTraKy) || 0) : 0;
+const cntCanTra = (t) => cntPhaiTra(t) > 0 || Number(t.duNo) > 0;
+const cntGap = (t) => { const h = cntHanKy(t); return h && cntCanTra(t) && cntConNgay(h) <= 3; };
 // Tên hình thức của phiếu / dòng thanh toán (tiền mặt, chuyển khoản, thẻ)
 function sqTenCach(x) { return x?.cach === 'the' ? 'Thẻ ' + (x.theTen || cntTim(x.theId)?.ten || '') : x?.cach === 'tienmat' ? 'Tiền mặt' : 'Chuyển khoản'; }
 // Giá trị ô Hình thức: 'tienmat' | 'chuyenkhoan' | 'the:<id thẻ>'
@@ -11589,7 +11606,7 @@ function cntVe() {
   const o = document.getElementById('cnt-khung'); if (!o) return;
   const t0 = document.getElementById('kv-tab'); if (t0) t0.innerHTML = sqThanhTab();
   const ds = (cntDs || []).slice().sort((a, b) => String(a.ten || '').localeCompare(String(b.ten || ''), 'vi'));
-  const tongNo = ds.reduce((s, t) => s + (Number(t.duNo) || 0), 0), tongKy = ds.reduce((s, t) => s + (Number(t.phaiTraKy) || 0), 0);
+  const tongNo = ds.reduce((s, t) => s + (Number(t.duNo) || 0), 0), tongKy = ds.reduce((s, t) => s + cntPhaiTra(t), 0);
   o.innerHTML = `
     <div class="sq-thanh"><button class="sq-nut-chi" onclick="cntMoQuet('')">+ Quẹt thẻ</button><div style="flex:1"></div>
       <button class="sq-nut-thu" style="background:#0F766E" onclick="cntMoForm('')">+ Thẻ</button></div>
@@ -11599,11 +11616,11 @@ function cntVe() {
     <div class="sq-ghi">Dư nợ = dư nợ đầu + đã quẹt − đã trả. Quẹt thẻ không đổi quỹ: Vật tư, Quảng cáo, Phí và lãi thẻ, Chi khác tính chi phí ngày quẹt; Nhập hàng không tính (đã nằm trong giá vốn). Thanh toán thẻ trừ quỹ, không tính chi phí lần nữa.</div>`;
 }
 function cntThe(t) {
-  const gap = cntGap(t);
+  const gap = cntGap(t), han = cntHanKy(t), phai = cntPhaiTra(t);
   return `<div onclick="cntXem('${t.id}')" style="cursor:pointer;background:var(--surface);border:1px solid ${gap ? '#FCA5A5' : 'var(--border)'};border-radius:10px;padding:10px 12px;margin-bottom:8px">
     <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start">
       <div style="min-width:0"><div style="font-weight:700;font-size:15px">Thẻ ${escHtml(t.ten || '')}</div>
-        <div style="font-size:12px;color:var(--text2)">${t.phaiTraKy ? `Phải trả kỳ này <b style="color:var(--text)">${fmt(t.phaiTraKy)}đ</b>` : 'Chưa nhập số phải trả kỳ này'}${t.hanTra ? ` · hạn <b style="color:${gap ? '#DC2626' : 'var(--text)'}">${cntHanChu(t.hanTra)}</b>` : ''}</div></div>
+        <div style="font-size:12px;color:var(--text2)">${phai ? `Phải trả kỳ này <b style="color:var(--text)">${fmt(phai)}đ</b>` : 'Chưa nhập số phải trả kỳ này'}${han ? ` · hạn <b style="color:${gap ? '#DC2626' : 'var(--text)'}">${cntHanChu(han)}</b>` : ' · chưa cài ngày thanh toán'}</div></div>
       <div style="text-align:right;flex-shrink:0"><div style="font-size:11px;color:var(--text2)">Dư nợ</div><b style="font-size:16px;color:#DC2626">${fmt(t.duNo || 0)}đ</b></div>
     </div>
     <div style="display:flex;gap:6px;margin-top:8px">
@@ -11635,8 +11652,9 @@ window.cntXem = function(id) {
     ${dong('Dư nợ đầu', fmt(t.duNoDau || 0) + 'đ')}
     ${dong('Đã quẹt', '+' + fmt(t.daQuet || 0) + 'đ')}
     ${dong('Đã trả', '−' + fmt(t.daTra || 0) + 'đ')}
-    ${dong('Phải trả kỳ này', t.phaiTraKy ? fmt(t.phaiTraKy) + 'đ' : '<span style="font-weight:400;color:var(--text2)">chưa nhập</span>')}
-    ${dong('Hạn trả', t.hanTra ? cntHanChu(t.hanTra) : '<span style="font-weight:400;color:var(--text2)">chưa nhập</span>')}
+    ${dong('Ngày cần thanh toán', t.ngayTT ? `ngày ${t.ngayTT} hàng tháng` : '<span style="font-weight:400;color:var(--text2)">chưa cài</span>')}
+    ${dong('Hạn kỳ tới', cntHanKy(t) ? cntHanChu(cntHanKy(t)) : '<span style="font-weight:400;color:var(--text2)">—</span>')}
+    ${dong('Phải trả kỳ này', cntPhaiTra(t) ? fmt(cntPhaiTra(t)) + 'đ' : '<span style="font-weight:400;color:var(--text2)">chưa nhập</span>')}
     <div style="font-size:12px;font-weight:600;color:var(--text2);margin:12px 0 2px">GIAO DỊCH GẦN ĐÂY</div>
     ${gd || '<div style="font-size:13px;color:var(--text2);padding:4px 0">Chưa có giao dịch.</div>'}`,
     `<button class="btn-outline" style="flex:1" onclick="cntMoForm('${t.id}')">Sửa thẻ</button>
@@ -11653,10 +11671,10 @@ window.cntMoForm = function(id) {
     <div class="field"><label>Dư nợ đầu</label>${o('cntf-dau', t?.duNoDau)}</div>
     <div class="sq-ghi" style="margin-top:-4px">Dư nợ của thẻ lúc bắt đầu theo dõi trong app. Các lần quẹt và thanh toán sau đó app tự cộng trừ.</div>
     <div style="display:flex;gap:8px">
-      <div class="field" style="flex:1"><label>Phải trả kỳ này</label>${o('cntf-ky', t?.phaiTraKy)}</div>
-      <div class="field" style="flex:1"><label>Hạn trả</label><input id="cntf-han" type="date" value="${escHtml(t?.hanTra || '')}"></div>
+      <div class="field" style="flex:1"><label>Ngày cần thanh toán</label><input id="cntf-ngaytt" inputmode="numeric" maxlength="2" value="${t?.ngayTT || ''}" placeholder="VD: 15" style="text-align:center"></div>
+      <div class="field" style="flex:1"><label>Phải trả kỳ này</label>${o('cntf-ky', t ? cntPhaiTra(t) : 0)}</div>
     </div>
-    <div class="sq-ghi" style="margin-top:-4px">2 ô này nhập tay khi có sao kê. Trước hạn 3 ngày app nhắc trong Việc cần làm.</div>
+    <div class="sq-ghi" style="margin-top:-4px">Ngày cần thanh toán hàng tháng: app tự tính hạn từng kỳ (thanh toán xong thì sang tháng sau) và nhắc trong Việc cần làm trước 3 ngày. Số phải trả nhập theo sao kê mỗi kỳ.</div>
     <div class="field"><label>Ghi chú</label><input id="cntf-gc" maxlength="200" value="${escHtml(t?.ghiChu || '')}"></div>`,
     `${t ? `<button class="btn-outline" style="flex:0 0 auto;color:#DC2626" onclick="cntXoa('${t.id}')">Xóa</button>` : ''}
      <button class="btn-outline" style="flex:1" onclick="cntAn('cnt-form')">Hủy</button>
@@ -11665,7 +11683,12 @@ window.cntMoForm = function(id) {
 };
 window.cntLuu = async function(id) {
   const lay = (x) => String(document.getElementById(x)?.value || '').trim();
-  const body = { lam: 'luu', ...(id ? { id } : {}), ten: lay('cntf-ten'), duNoDau: sqTien(lay('cntf-dau')), phaiTraKy: sqTien(lay('cntf-ky')), hanTra: lay('cntf-han'), ghiChu: lay('cntf-gc') };
+  const ngayTT = parseInt(lay('cntf-ngaytt'), 10) || 0;
+  if (ngayTT < 0 || ngayTT > 31) { showToast('Ngày cần thanh toán từ 1 đến 31', true); return; }
+  const tCu = id ? cntTim(id) : null;
+  const body = { lam: 'luu', ...(id ? { id } : {}), ten: lay('cntf-ten'), duNoDau: sqTien(lay('cntf-dau')), phaiTraKy: sqTien(lay('cntf-ky')), ngayTT, ghiChu: lay('cntf-gc'),
+    hanTra: ngayTT ? '' : (tCu?.hanTra || '') };
+  body.kyPhaiTra = ngayTT ? cntHanKy({ ...(tCu || {}), ngayTT }) : '';   // số phải trả gắn với kỳ đang tới
   if (!body.ten) { showToast('Nhập tên thẻ', true); return; }
   const nut = document.getElementById('cntf-luu'); if (nut) { nut.disabled = true; nut.textContent = 'Đang lưu...'; }
   try {
@@ -11721,7 +11744,7 @@ window.cntMoTra = async function(id) {
   try { await cntTai(); } catch(e) { showToast(e.message, true); return; }
   const t = cntTim(id) || (cntDs || [])[0]; if (!t) { showToast('Chưa có thẻ', true); return; }
   cntAn('cnt-xem'); cntCachTra = 'chuyenkhoan';
-  const goiY = Number(t.phaiTraKy) || Math.max(0, Number(t.duNo) || 0);
+  const goiY = cntPhaiTra(t) || Math.max(0, Number(t.duNo) || 0);
   ddbMoKhung('cnt-tra', 'Thanh toán thẻ', 'Quỹ giảm, dư nợ thẻ giảm — không tính chi phí lần nữa', `
     <div class="field"><label>Thẻ</label>${cntChonThe('cntt-the', t.id)}</div>
     <div class="field"><label>Số tiền</label><input id="cntt-tien" inputmode="numeric" value="${goiY ? fmt(goiY) : ''}" oninput="dhDinhDangTien(this)" style="font-size:18px;font-weight:700;text-align:right"></div>
@@ -11744,13 +11767,13 @@ window.cntLuuTra = async function() {
   const theId = document.getElementById('cntt-the')?.value, soTien = sqTien(document.getElementById('cntt-tien')?.value);
   if (!theId) { showToast('Chọn thẻ', true); return; }
   if (!soTien) { showToast('Nhập số tiền', true); return; }
-  const t = cntTim(theId);
+  const t = cntTim(theId), hanTruoc = t ? cntHanKy(t) : '', phaiTruoc = t ? cntPhaiTra(t) : 0;
   const nut = document.getElementById('cntt-luu'); if (nut) { nut.disabled = true; nut.textContent = 'Đang ghi...'; }
   try {
     const kq = await sqGoi('sq-the', { lam: 'tra', theId, soTien, cach: cntCachTra, ...(cntCachTra === 'chuyenkhoan' ? { tk: ttTkChon } : {}), ghiChu: String(document.getElementById('cntt-gc')?.value || '').trim() });
     cntAn('cnt-tra'); showToast(`Đã thanh toán thẻ · phiếu chi ${kq.ma}`);
     // Trả đủ số phải trả kỳ này -> đóng việc nhắc hạn của kỳ đó
-    if (t?.hanTra && soTien >= (Number(t.phaiTraKy) || 0) && typeof viecDong === 'function') viecDong('the', [`${t.id}|${t.hanTra}`], 'Đã thanh toán thẻ trong Sổ quỹ').catch(() => {});
+    if (hanTruoc && soTien >= phaiTruoc && typeof viecDong === 'function') viecDong('the', [`${t.id}|${hanTruoc}`], 'Đã thanh toán thẻ trong Sổ quỹ').catch(() => {});
     await cntTai(true); cntVe();
   } catch(e) { showToast('Không ghi được: ' + e.message, true); if (nut) { nut.disabled = false; nut.textContent = 'Xác nhận thanh toán'; } }
 };
@@ -11785,11 +11808,11 @@ async function cntNhacHan(ep) {
   try { if (!ep && Date.now() - (Number(localStorage.getItem('cnt_nhac_luc')) || 0) < 6 * 3600000) return; localStorage.setItem('cnt_nhac_luc', String(Date.now())); } catch(e) {}
   try {
     const ds = await cntTai(ep);
-    const viec = ds.filter(t => { const n = cntConNgay(t.hanTra); return n != null && n <= 3 && n >= -30 && cntCanTra(t); }).map(t => ({
-      khoa: `${t.id}|${t.hanTra}`, tenNguon: 'Công nợ thẻ', mucDo: cntConNgay(t.hanTra) <= 1 ? 'gap' : 'cao',
-      tieuDe: `Trả thẻ ${t.ten}: ${fmt(Number(t.phaiTraKy) || Number(t.duNo) || 0)}đ — hạn ${t.hanTra.split('-').reverse().join('/')}`,
-      chiTiet: `Phải trả kỳ này ${t.phaiTraKy ? fmt(t.phaiTraKy) + 'đ' : '(chưa nhập)'} · dư nợ hiện tại ${fmt(t.duNo || 0)}đ. Thanh toán xong ghi ở Sổ quỹ › Công nợ thẻ.`,
-      han: new Date(t.hanTra + 'T23:59:00'), lienKet: { hash: '#soquy/the' } }));
+    const viec = ds.map(t => ({ t, han: cntHanKy(t) })).filter(({ t, han }) => { const n = cntConNgay(han); return n != null && n <= 3 && n >= -30 && cntCanTra(t); }).map(({ t, han }) => ({
+      khoa: `${t.id}|${han}`, tenNguon: 'Công nợ thẻ', mucDo: cntConNgay(han) <= 1 ? 'gap' : 'cao',
+      tieuDe: `Trả thẻ ${t.ten}: ${fmt(cntPhaiTra(t) || Number(t.duNo) || 0)}đ — hạn ${han.split('-').reverse().join('/')}`,
+      chiTiet: `Phải trả kỳ này ${cntPhaiTra(t) ? fmt(cntPhaiTra(t)) + 'đ' : '(chưa nhập)'} · dư nợ hiện tại ${fmt(t.duNo || 0)}đ. Thanh toán xong ghi ở Sổ quỹ › Công nợ thẻ.`,
+      han: new Date(han + 'T23:59:00'), lienKet: { hash: '#soquy/the' } }));
     if (viec.length) await viecGhi('the', viec);
   } catch(e) { console.warn('[nhắc hạn thẻ]', e.message); }
 }
@@ -35208,7 +35231,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v928</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v929</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -35266,7 +35289,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v928</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v929</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -35316,7 +35339,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v928</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v929</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -35333,7 +35356,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v928</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v929</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
