@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 926;
+  const APP_VERSION = 927;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -2934,6 +2934,7 @@ const TB_CHUAN_BI = {
   'santmdt/hanghoan': () => { hhoTab = 'cho'; hhoChiChoDuyet = true; hhoTuThongBao = true; },
   'cuahang/datcoc/sua': () => { dcLocTT = 'cho_sua'; return 'ds'; },
   'cuahang/datcoc/huy': () => { dcLocTT = 'cho_huy'; return 'ds'; },
+  'cuahang/datcoc/ketqua': () => { dcLocTT = 'dang_giu'; dcGoi('dc-da-xem-sua', {}).catch(() => {}); return 'ds'; },   // v927
   'soquy': (g) => { sqLoc = 'cho'; const l = g?.ds?.[0]?.luc; const d = l ? new Date(l?._seconds ? l._seconds * 1000 : l) : null; if (d && !isNaN(d)) sqNgay = ngayLocal(d); },
 };
 window.tbMo = function(mo) {
@@ -19312,22 +19313,32 @@ function dcKhungDeXuat(p, laAdmin) {
       ${!laAdmin && laNguoiGui ? `<button class="btn-xs" onclick="dcBoDeXuat('${p.id}','')">Hủy đề xuất</button>` : ''}
     </div></div>`;
 }
+const dcDangXuLy = new Set();   // v927: phiếu đang duyệt / từ chối — bấm lại thì báo chờ, không gửi lần 2
 window.dcDuyetSua = async function(id) {
+  if (dcDangXuLy.has(id)) { showToast('Đang duyệt phiếu này — đợi vài giây'); return; }
   const p = dcDs.find(x => x.id === id); const y = p?.yeuCauSua; if (!y) return;
   if (!['dang_giu', 'cho_ck'].includes(p.trangThai)) { alert('Phiếu không còn sửa được — từ chối đề xuất này.'); return; }
   if (!await hoiXacNhan(`Duyệt sửa phiếu ${p.maPhieu}?\n\nTổng ${fmt(p.tongTien || 0)}đ → ${fmt(y.tong || 0)}đ · đã cọc ${fmt(dcDaTra(p))}đ\nĐề xuất bởi ${y.nguoi?.ten || ''}`, { nutDongY: 'Duyệt sửa' })) return;
+  if (dcDangXuLy.has(id)) return;
+  dcDangXuLy.add(id);
+  showToast(`Đang duyệt sửa ${p.maPhieu}... (cập nhật hệ thống mất vài giây)`);
   try {
     await dcGoi('dc-luu', { ma: id, items: (y.items || []).map(i => ({ sku: i.sku, soLuong: i.soLuong, gia: i.gia, giamGia: i.giamGia || 0 })), khach: { ...(p.khachHang || {}), ...(y.khach || {}) }, ghiChu: y.ghiChu || '' });
     await dcGoi('dc-bo-sua', { ma: id, ketQua: 'duyet' });
-    showToast(`Đã duyệt sửa ${p.maPhieu}`);
+    if (typeof thongBaoHop === 'function') thongBaoHop(`Đã duyệt sửa phiếu ${p.maPhieu}.\n\n${y.nguoi?.ten || 'Người đề xuất'} sẽ thấy kết quả trên chuông thông báo.`);
+    else showToast(`Đã duyệt sửa ${p.maPhieu}`);
     await loadSKUs();
   } catch(e) { alert('Không duyệt được: ' + e.message); }
+  finally { dcDangXuLy.delete(id); }
 };
 window.dcBoDeXuat = async function(id, ketQua) {
   const p = dcDs.find(x => x.id === id); if (!p?.yeuCauSua) return;
+  if (dcDangXuLy.has(id)) { showToast('Đang xử lý phiếu này — đợi vài giây'); return; }
   if (!await hoiXacNhan(ketQua === 'tu_choi' ? `Từ chối đề xuất sửa phiếu ${p.maPhieu}? Phiếu giữ nguyên.` : `Hủy đề xuất sửa phiếu ${p.maPhieu}?`, { nutDongY: ketQua === 'tu_choi' ? 'Từ chối' : 'Hủy đề xuất' })) return;
-  try { await dcGoi('dc-bo-sua', { ma: id, ketQua }); showToast(ketQua === 'tu_choi' ? 'Đã từ chối đề xuất' : 'Đã hủy đề xuất'); }
+  dcDangXuLy.add(id);
+  try { await dcGoi('dc-bo-sua', { ma: id, ketQua }); showToast(ketQua === 'tu_choi' ? `Đã từ chối — ${p.yeuCauSua?.nguoi?.ten || 'người đề xuất'} sẽ thấy trên chuông` : 'Đã hủy đề xuất'); }
   catch(e) { alert('Không xử lý được: ' + e.message); }
+  finally { dcDangXuLy.delete(id); }
 };
 window.dcYeuCauHuy = async function(id) {
   const p = dcDs.find(x => x.id === id); if (!p) return;
@@ -35199,7 +35210,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v926</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v927</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -35257,7 +35268,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v926</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v927</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -35307,7 +35318,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v926</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v927</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -35324,7 +35335,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v926</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v927</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
