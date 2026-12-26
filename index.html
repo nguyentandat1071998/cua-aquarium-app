@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 922;
+  const APP_VERSION = 923;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -18228,6 +18228,7 @@ const dcKhoaNhap = () => `dat_coc_soan_${currentUser?.uid || 'chung'}`;
 function dcMoi() { return { gio: [], khach: { ten: '', sdt: '' }, ghiChu: '', tienCoc: 0, cachTra: 'tienmat', tienMat: 0, khachDua: null }; }
 function dcLuuNhap() { try { if (dcPhieu && !dcPhieu.ma) localStorage.setItem(dcKhoaNhap(), JSON.stringify({ ...dcPhieu, luc: Date.now() })); } catch(e) {} }
 function dcDocNhap() { try { const d = JSON.parse(localStorage.getItem(dcKhoaNhap()) || 'null'); return d && Date.now() - (d.luc || 0) < 3 * 86400000 ? d : null; } catch(e) { return null; } }
+const dcDaTra = (p) => (Number(p?.daCoc) || 0) + (Number(p?.ckThanhToan) || 0) + (Number(p?.cocThemTM) || 0);   // v923
 const dcTong = (p) => (p?.gio || []).reduce((a, d) => a + (Number(d.gia) || 0) * (Number(d.soLuong) || 0) - (Number(d.giamGia) || 0), 0);
 async function dcGoi(action, body) {
   const idToken = await currentUser.getIdToken();
@@ -18539,7 +18540,7 @@ function dcVeKhungQR(tt) {
         <div style="padding:18px;text-align:center;position:relative">
           <button onclick="dcDongQR()" title="Đóng"
             style="position:absolute;top:8px;right:10px;border:none;background:transparent;font-size:22px;color:var(--text2);cursor:pointer;line-height:1;padding:4px 8px">✕</button>
-          <div style="font-size:13px;color:var(--text2)">Quét mã để thanh toán${tt.muc === 'coc' ? ' tiền cọc' : ''}</div>
+          <div style="font-size:13px;color:var(--text2)">Quét mã để thanh toán${tt.muc === 'coc' ? ' tiền cọc' : tt.muc === 'them' ? ' cọc thêm' : ''}</div>
           <div style="font-size:26px;font-weight:700;color:var(--green);margin:4px 0 12px">${fmt(tt.soTien)}đ</div>
           <img src="${tt.anhQR}" style="width:100%;max-width:280px;border-radius:10px;background:#fff">
           <div style="font-size:11px;color:var(--text2);margin-top:8px">${escHtml(tt.ma || '')}</div>
@@ -18618,7 +18619,7 @@ window.dcKiemTien = async function(ma, muc, bamTay) {
   if (bamTay && tt) tt.innerHTML = '<span class="bh-cham-nhap-nhay"></span> Đang kiểm tra...';
   try {
     const kq = await dcGoi('dc-kiem-tien', { ma });
-    const daNhan = (muc === 'coc' && kq.du) || (muc === 'tt' && dcTTDangMo?.ma === ma && kq.daCoc + (dcTTDangMo.tienMat || 0) >= dcTTDangMo.tong) || (muc === 'tt' && kq.them > 0);
+    const daNhan = (muc === 'coc' && kq.du) || (muc === 'them' && kq.them > 0) || (muc === 'tt' && dcTTDangMo?.ma === ma && kq.daCoc + (dcTTDangMo.tienMat || 0) >= dcTTDangMo.tong) || (muc === 'tt' && kq.them > 0);
     if (muc === 'tt' && dcTTDangMo?.ma === ma) { dcTTDangMo.daCoc = kq.daCoc; dcVeThanhToan(); }
     if (daNhan) {
       dcThoiNgheQR();
@@ -18631,7 +18632,7 @@ window.dcKiemTien = async function(ma, muc, bamTay) {
         dcDongQR();
         // Thanh toán khi lấy hàng: nhận đủ chuyển khoản là tự hoàn tất phiếu
         if (muc === 'tt' && dcTTDangMo?.ma === ma && dcTTDangMo.daCoc + (dcTTDangMo.tienMat || 0) >= dcTTDangMo.tong) dcHoanTatTT(true);
-        if (muc === 'coc') {
+        if (muc === 'coc' || muc === 'them') {
           const sn = await getDoc(doc(db, 'phieu_dat_coc', ma));
           if (sn.exists()) dcInHoacXem(billTuPhieuCoc({ ...sn.data(), maPhieu: sn.data().maPhieu || ma }));
         }
@@ -18649,13 +18650,65 @@ function dcInHoacXem(b) {
       .catch(e => { showToast('Chưa gửi được lệnh in — mở xem để in lại', true); moXemBill(b); });
   } else moXemBill(b);
 }
+// ----- v923: Cọc thêm (phiếu đang giữ hàng) -----
+// KiotViet chỉ ghi tiền cọc vào phiếu đặt hàng một lần -> tiền cọc thêm máy chủ giữ ở phiếu + ghi phiếu thu sổ quỹ,
+// lúc Thanh toán ghi đủ vào hóa đơn; hủy có hoàn cọc thì hoàn cả phần này. Chuyển khoản: mã QR như lúc tạo phiếu.
+let dcCT = null;
+window.dcMoCocThem = function(id) {
+  const p = dcDs.find(x => x.id === id); if (!p) return;
+  if (p.trangThai !== 'dang_giu') { showToast('Phiếu không ở trạng thái đang giữ hàng', true); return; }
+  const da = dcDaTra(p), con = Math.max(0, (Number(p.tongTien) || 0) - da);
+  if (con <= 0) { showToast('Phiếu đã cọc đủ tổng tiền hàng', true); return; }
+  dcCT = { ma: id, con, cach: 'tienmat' };
+  ddbMoKhung('dc-ct', 'Cọc thêm', `${escHtml(p.maPhieu)} · ${escHtml(p.khachHang?.ten || '')}`, `
+    <div class="bh-o-tt">
+      <div class="bh-dong-tt"><span>Tổng tiền hàng</span><b>${fmt(p.tongTien || 0)}đ</b></div>
+      <div class="bh-dong-tt"><span>Đã cọc</span><b style="color:${DC_MAU}">${fmt(da)}đ</b></div>
+      <div class="bh-dong-tt" style="border-top:1px solid var(--border);padding-top:5px"><span>Còn lại</span><b>${fmt(con)}đ</b></div>
+    </div>
+    <div class="field" style="margin-top:10px"><label>Số tiền cọc thêm</label>
+      <input id="dcct-tien" type="text" inputmode="numeric" autocomplete="off" placeholder="Tối đa ${fmt(con)}" oninput="dinhDangTien(this);dcCTVeNut()" style="font-size:18px;font-weight:700;text-align:right"></div>
+    <div class="sq-hai"><button id="dcct-tm" class="on" onclick="dcCTCach('tienmat')">Tiền mặt</button><button id="dcct-ck" onclick="dcCTCach('chuyenkhoan')">Chuyển khoản (QR)</button></div>`,
+    `<button class="btn-outline" style="flex:1" onclick="dcAnCT()">Đóng</button>
+     <button class="btn-g" id="dcct-nut" style="flex:2;margin:0;background:${DC_MAU}" onclick="dcLuuCocThem()">Thu cọc thêm</button>`);
+  ddbCanhGiua?.('dc-ct');
+  setTimeout(() => document.getElementById('dcct-tien')?.focus(), 50);
+};
+window.dcAnCT = () => { const m = document.getElementById('dc-ct'); if (m) m.style.display = 'none'; };
+window.dcCTVeNut = function() {
+  const t = dcCT, nut = document.getElementById('dcct-nut'); if (!t || !nut) return;
+  const so = docTien(document.getElementById('dcct-tien')) || 0;
+  nut.textContent = t.cach === 'chuyenkhoan' ? `Mã QR cọc thêm${so ? ' · ' + fmt(so) + 'đ' : ''}` : `Thu cọc thêm${so ? ' · ' + fmt(so) + 'đ' : ''}`;
+};
+window.dcCTCach = function(c) {
+  if (!dcCT) return; dcCT.cach = c;
+  document.getElementById('dcct-tm')?.classList.toggle('on', c === 'tienmat');
+  document.getElementById('dcct-ck')?.classList.toggle('on', c === 'chuyenkhoan');
+  dcCTVeNut();
+};
+window.dcLuuCocThem = async function() {
+  const t = dcCT; if (!t) return;
+  const soTien = docTien(document.getElementById('dcct-tien')) || 0;
+  if (soTien <= 0) { showToast('Nhập số tiền cọc thêm', true); return; }
+  if (soTien > t.con) { showToast(`Tối đa ${fmt(t.con)}đ (phần còn lại của phiếu)`, true); return; }
+  if (t.cach === 'chuyenkhoan') { dcAnCT(); dcTaoLaiQR(t.ma, soTien, 'them'); return; }
+  if (!await hoiXacNhan(`Thu ${fmt(soTien)}đ tiền mặt cọc thêm cho phiếu ${t.ma}?`, { nutDongY: 'Thu tiền' })) return;
+  const nut = document.getElementById('dcct-nut'); if (nut) { nut.disabled = true; nut.textContent = 'Đang ghi...'; }
+  try {
+    const kq = await dcGoi('dc-coc-them', { ma: t.ma, soTien });
+    dcAnCT(); dcCT = null;
+    showToast(`Đã thu cọc thêm ${fmt(soTien)}đ · ${t.ma}`);
+    if (kq.phieu) dcInHoacXem(billTuPhieuCoc({ ...kq.phieu, maPhieu: kq.phieu.maPhieu || t.ma }));
+  } catch(e) { showToast('Không thu được: ' + e.message, true); if (nut) { nut.disabled = false; dcCTVeNut(); } }
+};
+
 // ----- Bill phiếu cọc -----
 function billTuPhieuCoc(p) {
   const tm = Number(p.cocTienMat) || 0, ck = Number(p.cocChuyenKhoan) || 0;
   return { loai: 'datcoc', ma: p.maPhieu || p.id, thoiGian: p.taoLuc?.toDate ? p.taoLuc.toDate() : (p.taoLuc || new Date()),
     nguoiBan: p.nguoiTao?.ten || '', khachHang: p.khachHang || null, ngayHen: p.ngayHen || '',
     dongHang: (p.dongHang || []).map(d => ({ ten: d.ten, sku: d.sku, soLuong: d.soLuong, gia: d.gia, giamGia: d.giamGia || 0 })),
-    phaiTra: p.tongTien, daCoc: p.daCoc || 0, cachThanhToan: tm && ck ? 'ketHop' : ck ? 'chuyenkhoan' : 'tienmat',
+    phaiTra: p.tongTien, daCoc: dcDaTra(p), cachThanhToan: tm && ck ? 'ketHop' : ck ? 'chuyenkhoan' : 'tienmat',
     tienMat: tm, tienChuyenKhoan: ck, khachDua: Number(p.khachDua) || 0, ghiChu: p.ghiChu || '' };
 }
 
@@ -18690,7 +18743,7 @@ function dcVeDs() {
       ${Object.entries(DC_TT).map(([k, ten]) => `<button class="btn-xs" style="${dcLocTT === k ? `background:${DC_MAU_TT[k]};color:#fff;font-weight:700` : ''}" onclick="dcLoc('${k}')">${ten} (${dem(k)})</button>`).join('')}
     </div>
     ${ds.length ? ds.map(p => {
-      const con = Math.max(0, (p.tongTien || 0) - (p.daCoc || 0));
+      const con = Math.max(0, (p.tongTien || 0) - dcDaTra(p));
       const hen = p.ngayHen ? p.ngayHen.split('-').reverse().join('/') : '';
       const quaHen = p.ngayHen && p.trangThai === 'dang_giu' && new Date(p.ngayHen + 'T23:59:59') < new Date();
       return `<div style="background:#fff;border:1px solid var(--border);border-left:4px solid ${DC_MAU_TT[p.trangThai]};border-radius:10px;padding:10px 12px;margin-bottom:8px">
@@ -18701,7 +18754,7 @@ function dcVeDs() {
         <div style="font-size:13px;margin-top:2px"><b>${escHtml(p.khachHang?.ten || '')}</b> · ${escHtml(p.khachHang?.sdt || '')}${hen ? ` · hẹn <b style="color:${quaHen ? 'var(--red)' : 'inherit'}">${hen}${quaHen ? ' (quá hẹn)' : ''}</b>` : ''}</div>
         <div style="font-size:12.5px;color:var(--text2);margin-top:3px">${(p.dongHang || []).map(d => `${escHtml(d.ten)} ×${d.soLuong}`).join(', ')}</div>
         <div style="display:flex;gap:12px;font-size:13px;margin-top:5px;flex-wrap:wrap">
-          <span>Tổng <b>${fmt(p.tongTien || 0)}đ</b></span><span>Đã cọc <b style="color:${DC_MAU}">${fmt(p.daCoc || 0)}đ</b></span>
+          <span>Tổng <b>${fmt(p.tongTien || 0)}đ</b></span><span>Đã cọc <b style="color:${DC_MAU}">${fmt(dcDaTra(p))}đ</b>${Number(p.cocThemTM) || p.soLanCocThem ? ' <span style="font-size:11px;color:var(--text2)">(có cọc thêm)</span>' : ''}</span>
           ${p.trangThai === 'cho_ck' ? `<span style="color:#D97706">chờ CK ${fmt(Math.max(0, (p.tienCoc || 0) - (p.daCoc || 0)))}đ</span>` : ''}
           ${['dang_giu', 'cho_ck', 'cho_huy'].includes(p.trangThai) ? `<span>Còn lại <b>${fmt(con)}đ</b></span>` : ''}
           ${p.maHoaDon ? `<span>HĐ <b>${escHtml(p.maHoaDon)}</b></span>` : ''}
@@ -18712,6 +18765,7 @@ function dcVeDs() {
         ${p.trangThai === 'da_huy' ? `<div style="font-size:12px;margin-top:4px;color:var(--text2)">${p.hoanCoc ? 'Đã hoàn cọc' : 'Cửa hàng giữ cọc'} · duyệt: ${escHtml(p.duyetHuy?.nguoi?.ten || '')}</div>` : ''}
         <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">
           ${p.trangThai === 'dang_giu' ? `<button class="btn-g" style="width:auto;margin:0;padding:7px 16px;background:${DC_MAU}" onclick="dcMoThanhToan('${p.id}')">Thanh toán</button>` : ''}
+          ${p.trangThai === 'dang_giu' && coQuyen('datcoc') && con > 0 ? `<button class="btn-xs" style="border-color:${DC_MAU};color:${DC_MAU};font-weight:600" onclick="dcMoCocThem('${p.id}')">Cọc thêm</button>` : ''}
           ${p.trangThai === 'cho_ck' ? `<button class="btn-xs" style="background:#FEF3C7" onclick="dcTaoLaiQR('${p.id}',${Math.max(0, (p.tienCoc || 0) - (p.daCoc || 0))},'coc')">Mã QR tiền cọc</button>` : ''}
           ${['dang_giu', 'cho_ck'].includes(p.trangThai) ? (coSuaThang ? `<button class="btn-xs" onclick="dcMoSua('${p.id}')">Sửa</button>`
             : coQuyen('datcoc') ? `<button class="btn-xs" onclick="dcMoSua('${p.id}')">${p.yeuCauSua ? 'Sửa lại đề xuất' : 'Đề xuất sửa'}</button>` : '') : ''}
@@ -18733,7 +18787,7 @@ window.dcInHoaDon = async (ma) => {
 window.dcMoSua = function(id) {
   const p = dcDs.find(x => x.id === id); if (!p) return;
   const giuGoc = {}; (p.dongHang || []).forEach(d => { giuGoc[d.sku] = (giuGoc[d.sku] || 0) + d.soLuong; });
-  dcPhieu = { ma: p.id, daCoc: p.daCoc || 0, giuGoc, gio: (p.dongHang || []).map(d => ({ sku: d.sku, ten: d.ten, gia: d.gia, soLuong: d.soLuong, giamGia: d.giamGia || 0 })),
+  dcPhieu = { ma: p.id, daCoc: dcDaTra(p), giuGoc, gio: (p.dongHang || []).map(d => ({ sku: d.sku, ten: d.ten, gia: d.gia, soLuong: d.soLuong, giamGia: d.giamGia || 0 })),
     khach: { ...(p.khachHang || {}) }, ghiChu: p.ghiChu || '', deXuat: !(currentUserData?.role === 'admin' || coQuyen('dc_sua')) };
   switchSub('tao');
 };
@@ -18762,7 +18816,7 @@ function dcKhungDeXuat(p, laAdmin) {
 window.dcDuyetSua = async function(id) {
   const p = dcDs.find(x => x.id === id); const y = p?.yeuCauSua; if (!y) return;
   if (!['dang_giu', 'cho_ck'].includes(p.trangThai)) { alert('Phiếu không còn sửa được — từ chối đề xuất này.'); return; }
-  if (!await hoiXacNhan(`Duyệt sửa phiếu ${p.maPhieu}?\n\nTổng ${fmt(p.tongTien || 0)}đ → ${fmt(y.tong || 0)}đ · đã cọc ${fmt(p.daCoc || 0)}đ\nĐề xuất bởi ${y.nguoi?.ten || ''}`, { nutDongY: 'Duyệt sửa' })) return;
+  if (!await hoiXacNhan(`Duyệt sửa phiếu ${p.maPhieu}?\n\nTổng ${fmt(p.tongTien || 0)}đ → ${fmt(y.tong || 0)}đ · đã cọc ${fmt(dcDaTra(p))}đ\nĐề xuất bởi ${y.nguoi?.ten || ''}`, { nutDongY: 'Duyệt sửa' })) return;
   try {
     await dcGoi('dc-luu', { ma: id, items: (y.items || []).map(i => ({ sku: i.sku, soLuong: i.soLuong, gia: i.gia, giamGia: i.giamGia || 0 })), khach: { ...(p.khachHang || {}), ...(y.khach || {}) }, ghiChu: y.ghiChu || '' });
     await dcGoi('dc-bo-sua', { ma: id, ketQua: 'duyet' });
@@ -18778,10 +18832,10 @@ window.dcBoDeXuat = async function(id, ketQua) {
 };
 window.dcYeuCauHuy = async function(id) {
   const p = dcDs.find(x => x.id === id); if (!p) return;
-  ddbMoKhung('dc-huy', 'Hủy phiếu đặt cọc', `${escHtml(p.maPhieu)} · đã cọc ${fmt(p.daCoc || 0)}đ`, `
+  ddbMoKhung('dc-huy', 'Hủy phiếu đặt cọc', `${escHtml(p.maPhieu)} · đã cọc ${fmt(dcDaTra(p))}đ`, `
     <label class="km-nhan" style="margin-top:0">Lý do hủy</label>
     <input id="dc-huy-lydo" placeholder="VD: khách đổi ý, không lấy hàng" style="width:100%">
-    <label class="km-nhan">Tiền cọc ${fmt(p.daCoc || 0)}đ</label>
+    <label class="km-nhan">Tiền cọc ${fmt(dcDaTra(p))}đ</label>
     <label style="display:flex;gap:8px;align-items:center;font-size:14px;margin-bottom:6px;cursor:pointer"><input type="radio" name="dc-hoan" value="1" checked style="width:auto;margin:0"> Hoàn cọc bằng tiền mặt</label>
     <label style="display:flex;gap:8px;align-items:center;font-size:14px;cursor:pointer"><input type="radio" name="dc-hoan" value="0" style="width:auto;margin:0"> Cửa hàng giữ cọc</label>
     <p class="info-note" style="margin-top:10px">Phiếu sẽ chuyển sang "Chờ duyệt hủy".</p>`,
@@ -18800,11 +18854,11 @@ window.dcDuyetHuy = async function(id, dongY) {
   const p = dcDs.find(x => x.id === id); if (!p) return;
   let hoanCoc = !!p.yeuCauHuy?.hoanCoc;
   if (dongY) {
-    const chon = await new Promise(ok => moBangChon(`Duyệt hủy ${p.maPhieu} — tiền cọc ${fmt(p.daCoc || 0)}đ`,
+    const chon = await new Promise(ok => moBangChon(`Duyệt hủy ${p.maPhieu} — tiền cọc ${fmt(dcDaTra(p))}đ`,
       [{ gt: '1', nhan: 'Hoàn cọc bằng tiền mặt' }, { gt: '0', nhan: 'Cửa hàng giữ cọc' }], hoanCoc ? '1' : '0', (g) => ok(g)));
     if (chon == null) return;
     hoanCoc = chon === '1';
-    if (!await hoiXacNhan(`Hủy phiếu ${p.maPhieu}?\n\n${hoanCoc ? `Hoàn ${fmt((p.daCoc || 0) + (p.ckThanhToan || 0))}đ tiền mặt cho khách${p.yeuCauHuy?.nguoi?.ten ? ` (${p.yeuCauHuy.nguoi.ten} trả)` : ''}` : `Cửa hàng giữ ${fmt(p.daCoc || 0)}đ tiền cọc`} · hàng trả về tồn bán được.`, { nutDongY: 'Duyệt hủy' })) return;
+    if (!await hoiXacNhan(`Hủy phiếu ${p.maPhieu}?\n\n${hoanCoc ? `Hoàn ${fmt(dcDaTra(p))}đ tiền mặt cho khách${p.yeuCauHuy?.nguoi?.ten ? ` (${p.yeuCauHuy.nguoi.ten} trả)` : ''}` : `Cửa hàng giữ ${fmt(dcDaTra(p))}đ tiền cọc`} · hàng trả về tồn bán được.`, { nutDongY: 'Duyệt hủy' })) return;
   } else if (!await hoiXacNhan(`Từ chối hủy phiếu ${p.maPhieu}? Phiếu tiếp tục giữ hàng.`, { nutDongY: 'Từ chối' })) return;
   try {
     const kq = await dcGoi('dc-duyet-huy', { ma: id, dongY, hoanCoc });
@@ -18817,7 +18871,7 @@ window.dcDuyetHuy = async function(id, dongY) {
 let dcTTDangMo = null;
 window.dcMoThanhToan = async function(id) {
   const p = dcDs.find(x => x.id === id); if (!p) return;
-  dcTTDangMo = { ma: id, p, tong: p.tongTien || 0, daCoc: p.daCoc || 0, cachTra: 'tienmat', tienMat: 0, khachDua: null };
+  dcTTDangMo = { ma: id, p, tong: p.tongTien || 0, daCoc: dcDaTra(p), cachTra: 'tienmat', tienMat: 0, khachDua: null };
   dcVeThanhToan();
   try {
     const kq = await dcGoi('dc-kiem-tien', { ma: id });
@@ -34644,7 +34698,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v922</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v923</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -34702,7 +34756,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v922</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v923</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -34752,7 +34806,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v922</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v923</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -34769,7 +34823,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v922</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v923</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
