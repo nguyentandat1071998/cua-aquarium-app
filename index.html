@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 924;
+  const APP_VERSION = 925;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -8949,11 +8949,14 @@ async function lnTinhLuong(thang) {
   return { tong: (ds || []).reduce((s, n) => s + (Number(n?.tong) || 0), 0), so: (ds || []).length };
 }
 
-// ===== v924: TÍNH GIÁ HỒ (chỉ Admin) =====
-// Giá kính đ/m² theo loại + độ dày (thường / cường lực); mài bóng cạnh đ/mét dài theo độ dày (kính trắng / siêu trong);
-// keo + công dán theo mét đường keo, theo m² kính hoặc trọn gói. Bảng giá lưu ở cau_hinh/gia_kinh (Admin sửa).
-// D × R × C nhập là kích thước NGOÀI (cm). Cắt kính kiểu vách đứng trên đáy, 2 mặt hông kẹp giữa mặt trước và mặt sau.
+// ===== v925: TÍNH GIÁ HỒ (chỉ Admin) =====
+// Giá vốn = kính (đ/m² theo loại + độ dày, thường / cường lực) + mài bóng cạnh (đ/mét theo độ dày) + keo (đ/mét đường keo).
+// Giá bán = tiền kính × hệ số lời (theo loại kính + độ dày) + mài + công dán (đ/m² theo độ dày)
+//         + phí cố định (theo độ dày kính dày nhất của hồ), làm tròn lên 10.000.
+// Bảng giá lưu ở cau_hinh/gia_kinh (Admin sửa). D × R × C nhập là kích thước NGOÀI (cm);
+// cắt kính kiểu vách đứng trên đáy, 2 mặt hông kẹp giữa mặt trước và mặt sau.
 const GH_LOAI = { trang: 'Kính trắng', st_vn: 'Siêu trong VN', st_tq: 'Siêu trong TQ' };
+const GH_LOAI_NGAN = { trang: 'Thường', st_vn: 'ST Việt', st_tq: 'ST Tàu' };
 const GH_MAC_DINH = {
   kinh: {
     trang: { 5: [180000, 250000], 6: [230000, 310000], 8: [270000, 350000], 10: [350000, 420000], 12: [425000, 550000], 15: [1250000, 1730000], 19: [2850000, 3600000] },
@@ -8961,30 +8964,67 @@ const GH_MAC_DINH = {
     st_tq: { 5: [510000, 610000], 8: [950000, 1050000], 10: [1250000, 1350000], 12: [1450000, 1550000] }
   },
   mai: { trang: { 5: 8000, 6: 10000, 8: 10000, 10: 12000, 12: 15000, 15: 55000, 19: 90000 }, st: { 5: 8000, 8: 10000, 10: 12000, 12: 15000, 15: 50000, 19: 80000 } },
-  keo: { cach: 'met', gia: 0 }
+  keo: 20000,
+  heSo: { trang: { 5: 1.8, 6: 1.8, 8: 1.8, 10: 1.8, 12: 1.8, 15: 1.8, 19: 1.8 }, st_vn: { 5: 1.4, 8: 1.4, 10: 1.4, 12: 1.4 }, st_tq: { 5: 1.1, 8: 1.1, 10: 1.1, 12: 1.15 } },
+  cong: { 5: 180000, 6: 190000, 8: 220000, 10: 260000, 12: 320000, 15: 400000, 19: 500000 },
+  phi: { 5: 300000, 6: 300000, 8: 250000, 10: 150000, 12: 150000, 15: 150000, 19: 150000 },
+  coChuan: [[30, 30, 30, 5], [40, 30, 30, 5], [50, 30, 30, 5], [60, 30, 30, 8], [60, 30, 36, 8], [60, 40, 40, 8], [80, 40, 40, 8], [80, 45, 45, 10], [90, 45, 45, 10],
+    [100, 40, 40, 10], [100, 45, 45, 10], [100, 50, 45, 10], [100, 50, 50, 12], [120, 40, 40, 12], [120, 45, 45, 12], [120, 50, 50, 12]]
 };
-const GH_KEO = { met: 'đ / mét đường keo', m2: 'đ / m² kính', tron: 'đ / hồ (trọn gói)' };
 const GH_MAI = { tat: 'Mài tất cả cạnh', tren: 'Chỉ cạnh trên 4 vách', khong: 'Không mài' };
-let ghCfg = null, ghMoGia = false;
+let ghCfg = null, ghMoGia = false, ghMoBang = false;
 const ghF = { dai: '', rong: '', cao: '', mai: 'tat',
   tam: { day: { loai: 'trang', mm: 8, cl: false }, truoc: { loai: 'trang', mm: 8, cl: false }, sau: { loai: 'trang', mm: 8, cl: false }, hong: { loai: 'trang', mm: 8, cl: false } } };
 const GH_TEN_TAM = { day: 'Đáy', truoc: 'Mặt trước', sau: 'Mặt sau', hong: '2 mặt hông' };
 const ghSo = (v) => Number(String(v ?? '').replace(',', '.')) || 0;
 const ghCm = (x) => (Math.round(x * 10) / 10).toLocaleString('vi-VN');
+const ghM2 = (x) => (Math.round(x * 1000) / 1000).toLocaleString('vi-VN');
+const ghHs = (x) => '×' + String(Math.round(x * 1000) / 1000).replace('.', ',');
 async function ghNap() {
   let d = null; try { const s = await getDoc(doc(db, 'cau_hinh', 'gia_kinh')); d = s.exists() ? s.data() : null; } catch(e) {}
-  const kinh = {}; Object.keys(GH_MAC_DINH.kinh).forEach(l => { kinh[l] = { ...(d?.kinh?.[l] || GH_MAC_DINH.kinh[l]) }; });
+  const kinh = {}, heSo = {};
+  Object.keys(GH_MAC_DINH.kinh).forEach(l => { kinh[l] = { ...(d?.kinh?.[l] || GH_MAC_DINH.kinh[l]) }; heSo[l] = { ...GH_MAC_DINH.heSo[l], ...(d?.heSo?.[l] || {}) }; });
   const mai = { trang: { ...(d?.mai?.trang || GH_MAC_DINH.mai.trang) }, st: { ...(d?.mai?.st || GH_MAC_DINH.mai.st) } };
-  ghCfg = { kinh, mai, keo: { ...GH_MAC_DINH.keo, ...(d?.keo || {}) }, daLuu: !!d };
+  // bản v924 lưu keo dạng { cach, gia } -> chỉ giữ đơn giá theo mét đường keo
+  const keo = typeof d?.keo === 'number' ? d.keo : (d?.keo?.cach === 'met' && Number(d.keo.gia)) ? Number(d.keo.gia) : GH_MAC_DINH.keo;
+  ghCfg = { kinh, mai, keo, heSo, cong: { ...GH_MAC_DINH.cong, ...(d?.cong || {}) }, phi: { ...GH_MAC_DINH.phi, ...(d?.phi || {}) },
+    coChuan: Array.isArray(d?.coChuan) && d.coChuan.length ? d.coChuan.map(x => Array.isArray(x) ? x : [x.d, x.r, x.c, x.mm]) : GH_MAC_DINH.coChuan, daLuu: !!d };
 }
 const ghDsMm = (loai) => Object.keys(ghCfg?.kinh?.[loai] || {}).map(Number).filter(Boolean).sort((a, b) => a - b);
+const ghTatCaMm = () => [...new Set(Object.keys(GH_LOAI).flatMap(ghDsMm))].sort((a, b) => a - b);
 const ghGia = (loai, mm, cl) => Number((ghCfg.kinh[loai] || {})[mm]?.[cl ? 1 : 0]) || 0;
-// Đơn giá mài theo độ dày; bảng thiếu độ dày đó thì lấy độ dày lớn hơn gần nhất (báo "ước")
-function ghGiaMai(loai, mm) {
-  const b = ghCfg.mai[loai === 'trang' ? 'trang' : 'st'] || {};
-  if (b[mm] != null) return { gia: Number(b[mm]) || 0, uoc: false };
-  const k = Object.keys(b).map(Number).sort((x, y) => x - y).find(x => x >= mm);
-  return { gia: Number(b[k ?? Object.keys(b).map(Number).sort((x, y) => y - x)[0]]) || 0, uoc: true };
+// Giá trị theo độ dày; thiếu độ dày đó thì lấy độ dày lớn hơn gần nhất, không có thì lấy độ dày lớn nhất
+function ghTheoMm(bang, mm) {
+  const b = bang || {};
+  if (b[mm] != null && b[mm] !== '') return { v: Number(b[mm]) || 0, uoc: false };
+  const ds = Object.keys(b).map(Number).sort((x, y) => x - y);
+  const k = ds.find(x => x >= mm) ?? ds[ds.length - 1];
+  return { v: k == null ? 0 : Number(b[k]) || 0, uoc: true };
+}
+const ghGiaMai = (loai, mm) => { const r = ghTheoMm(ghCfg.mai[loai === 'trang' ? 'trang' : 'st'], mm); return { gia: r.v, uoc: r.uoc }; };
+const ghHeSo = (loai, mm) => ghTheoMm(ghCfg.heSo[loai], mm).v || 1;
+// Tính 1 hồ: t = { day, truoc, sau, hong: { loai, mm, cl } }
+function ghTinhHo(L, W, H, t, maiCach) {
+  if (!(L > 0 && W > 0 && H > 0)) return { loi: 'Nhập dài, rộng, cao (cm) để tính.' };
+  const mm = (k) => (Number(t[k].mm) || 0) / 10;
+  const hV = H - mm('day'), wH = W - mm('truoc') - mm('sau');
+  if (hV <= 0 || wH <= 0) return { loi: 'Kích thước nhỏ hơn độ dày kính.' };
+  const tam = [{ k: 'day', sl: 1, a: L, b: W }, { k: 'truoc', sl: 1, a: L, b: hV }, { k: 'sau', sl: 1, a: L, b: hV }, { k: 'hong', sl: 2, a: wH, b: hV }].map(x => {
+    const g = t[x.k], m2 = Math.round(x.a * x.b) / 10000, m2Tong = m2 * x.sl, gia = ghGia(g.loai, g.mm, g.cl);
+    const maiCm = maiCach === 'tat' ? 2 * (x.a + x.b) : maiCach === 'tren' && x.k !== 'day' ? x.a : 0;
+    const gm = ghGiaMai(g.loai, g.mm), maiM = maiCm * x.sl / 100, hs = ghHeSo(g.loai, g.mm), cong = ghTheoMm(ghCfg.cong, g.mm).v;
+    const tienKinh = Math.round(m2Tong * gia);
+    return { ...x, ...g, m2, m2Tong, gia, tienKinh, maiM, giaMai: gm.gia, maiUoc: gm.uoc && maiM > 0, tienMai: Math.round(maiM * gm.gia),
+      hs, kinhBan: Math.round(tienKinh * hs), cong, tienCong: Math.round(m2Tong * cong) };
+  });
+  const cong = (f) => tam.reduce((s, x) => s + x[f], 0);
+  const keoM = (4 * H + 2 * (L + W)) / 100, tienKeo = Math.round(keoM * (Number(ghCfg.keo) || 0));
+  const mmMax = Math.max(...tam.map(x => Number(x.mm) || 0)), phi = ghTheoMm(ghCfg.phi, mmMax).v;
+  const tienKinh = cong('tienKinh'), tienMai = cong('tienMai'), kinhBan = cong('kinhBan'), tienCong = cong('tienCong');
+  const von = tienKinh + tienMai + tienKeo, ban = Math.ceil((kinhBan + tienMai + tienCong + phi) / 10000) * 10000;
+  const dsHs = [...new Set(tam.map(x => x.hs))];
+  return { L, W, H, tam, m2: cong('m2Tong'), keoM, tienKeo, tienKinh, tienMai, kinhBan, tienCong, phi, mmMax, von, ban, loi: '',
+    hsChung: dsHs.length === 1 ? dsHs[0] : null, thieuGia: tam.some(x => !x.gia) };
 }
 async function renderTinhGiaHo() {
   const el = document.getElementById('thietlap-content'); if (!el) return;
@@ -9014,7 +9054,11 @@ async function renderTinhGiaHo() {
       </div>
     </div>
     <div id="gh-kq"></div>
-    <div style="margin-top:14px"><button class="btn-outline" style="width:100%" onclick="ghBatGia()">${ghMoGia ? 'Ẩn bảng giá' : 'Bảng giá kính, mài, keo + công'}</button></div>
+    <div style="display:flex;gap:8px;margin-top:14px">
+      <button class="btn-outline" style="flex:1" onclick="ghBatBang()">${ghMoBang ? 'Ẩn bảng giá các cỡ' : 'Bảng giá các cỡ hồ chuẩn'}</button>
+      <button class="btn-outline" style="flex:1" onclick="ghBatGia()">${ghMoGia ? 'Ẩn bảng giá' : 'Bảng giá kính, hệ số, công'}</button>
+    </div>
+    <div id="gh-bang">${ghMoBang ? ghHtmlBang() : ''}</div>
     <div id="gh-gia">${ghMoGia ? ghHtmlGia() : ''}</div>
   </div>`;
   ghTinh();
@@ -9028,90 +9072,120 @@ window.ghDatTam = (k, f, v) => {
   renderTinhGiaHo();
 };
 window.ghApTatCa = () => { const g = ghF.tam.truoc; ['day', 'sau', 'hong'].forEach(k => { ghF.tam[k] = { ...g }; }); renderTinhGiaHo(); };
-function ghTinhSo() {
-  const L = ghSo(ghF.dai), W = ghSo(ghF.rong), H = ghSo(ghF.cao), t = ghF.tam, mm = (k) => (Number(t[k].mm) || 0) / 10;
-  if (!(L > 0 && W > 0 && H > 0)) return { loi: 'Nhập dài, rộng, cao (cm) để tính.' };
-  const hV = H - mm('day'), wH = W - mm('truoc') - mm('sau');
-  if (hV <= 0 || wH <= 0) return { loi: 'Kích thước nhỏ hơn độ dày kính.' };
-  const tam = [{ k: 'day', sl: 1, a: L, b: W }, { k: 'truoc', sl: 1, a: L, b: hV }, { k: 'sau', sl: 1, a: L, b: hV }, { k: 'hong', sl: 2, a: wH, b: hV }].map(x => {
-    const g = t[x.k], m2 = Math.round(x.a * x.b) / 10000, m2Tong = m2 * x.sl, gia = ghGia(g.loai, g.mm, g.cl);
-    const maiCm = ghF.mai === 'tat' ? 2 * (x.a + x.b) : ghF.mai === 'tren' && x.k !== 'day' ? x.a : 0;
-    const gm = ghGiaMai(g.loai, g.mm), maiM = maiCm * x.sl / 100;
-    return { ...x, ...g, m2, m2Tong, gia, tienKinh: Math.round(m2Tong * gia), maiM, giaMai: gm.gia, maiUoc: gm.uoc && maiM > 0, tienMai: Math.round(maiM * gm.gia) };
-  });
-  const keoM = (4 * H + 2 * (L + W)) / 100, m2 = tam.reduce((s, x) => s + x.m2Tong, 0), k = ghCfg.keo || {};
-  const tienKeo = Math.round(k.cach === 'm2' ? m2 * (Number(k.gia) || 0) : k.cach === 'tron' ? (Number(k.gia) || 0) : keoM * (Number(k.gia) || 0));
-  const tienKinh = tam.reduce((s, x) => s + x.tienKinh, 0), tienMai = tam.reduce((s, x) => s + x.tienMai, 0);
-  return { L, W, H, tam, m2, keoM, tienKeo, tienKinh, tienMai, tong: tienKinh + tienMai + tienKeo, thieuGia: tam.some(x => !x.gia) };
-}
+const ghTinhForm = () => ghTinhHo(ghSo(ghF.dai), ghSo(ghF.rong), ghSo(ghF.cao), ghF.tam, ghF.mai);
 function ghTinh() {
   const o = document.getElementById('gh-kq'); if (!o) return;
-  const r = ghTinhSo();
+  const r = ghTinhForm();
   if (r.loi) { o.innerHTML = `<p class="info-note">${r.loi}</p>`; return; }
-  const k = ghCfg.keo || {};
   const tenK = (x) => `${GH_LOAI[x.loai]} ${x.mm}mm${x.cl ? ' CL' : ''}`;
+  const lai = r.ban - r.von;
   o.innerHTML = `
     <div style="overflow-x:auto;margin-top:4px"><table style="width:100%;border-collapse:collapse;font-size:12.5px;min-width:520px">
       <tr style="color:var(--text2);text-align:right"><th style="text-align:left;padding:5px 4px">Tấm</th><th style="text-align:left">Cắt (cm)</th><th>m²</th><th>Đơn giá</th><th>Tiền kính</th><th>Mài</th></tr>
       ${r.tam.map(x => `<tr style="border-top:1px solid var(--border);text-align:right">
         <td style="text-align:left;padding:6px 4px"><b>${GH_TEN_TAM[x.k]}</b><div style="font-size:11px;color:var(--text2)">${tenK(x)}</div></td>
         <td style="text-align:left">${x.sl > 1 ? x.sl + ' × ' : ''}${ghCm(x.a)} × ${ghCm(x.b)}</td>
-        <td>${(Math.round(x.m2Tong * 1000) / 1000).toLocaleString('vi-VN')}</td>
+        <td>${ghM2(x.m2Tong)}</td>
         <td>${x.gia ? fmt(x.gia) : '<span class="do">chưa có giá</span>'}</td>
         <td><b>${fmt(x.tienKinh)}</b></td>
         <td>${x.maiM ? `${fmt(x.tienMai)}<div style="font-size:11px;color:var(--text2)">${(Math.round(x.maiM * 100) / 100).toLocaleString('vi-VN')}m × ${fmt(x.giaMai)}${x.maiUoc ? ' (ước)' : ''}</div>` : '—'}</td>
       </tr>`).join('')}
     </table></div>
-    <div class="sq-the" style="margin-top:10px">
-      <div class="sq-ct"><span>Tiền kính (${(Math.round(r.m2 * 1000) / 1000).toLocaleString('vi-VN')} m²)</span><b>${fmt(r.tienKinh)}đ</b></div>
-      <div class="sq-ct"><span>Mài bóng cạnh</span><b>${fmt(r.tienMai)}đ</b></div>
-      <div class="sq-ct"><span>Keo + công dán${k.gia ? ` <span style="font-size:11px">(${k.cach === 'met' ? (Math.round(r.keoM * 100) / 100).toLocaleString('vi-VN') + 'm × ' : k.cach === 'm2' ? (Math.round(r.m2 * 1000) / 1000).toLocaleString('vi-VN') + 'm² × ' : ''}${fmt(k.gia)}${k.cach === 'tron' ? 'đ/hồ' : 'đ'})</span>` : ' <a href="javascript:void(0)" onclick="ghBatGia(true)" style="font-size:12px">nhập đơn giá</a>'}</span><b>${fmt(r.tienKeo)}đ</b></div>
-      <div class="sq-ct lon"><span>Tổng giá hồ</span><b>${fmt(r.tong)}đ</b></div>
-      ${r.thieuGia ? '<div class="sq-ghi vang">Có tấm chưa có giá kính — xem bảng giá bên dưới.</div>' : ''}
-      ${r.tam.some(x => x.maiUoc) ? '<div class="sq-ghi">Mài "(ước)": bảng mài chưa có độ dày này, đang lấy giá độ dày lớn hơn gần nhất.</div>' : ''}
+    <div class="sq-quy-hai" style="margin-top:10px">
+      <div class="sq-the" style="margin:0">
+        <div style="font-weight:700;margin-bottom:2px">Giá vốn</div>
+        <div class="sq-ct"><span>Kính (${ghM2(r.m2)} m²)</span><b>${fmt(r.tienKinh)}đ</b></div>
+        <div class="sq-ct"><span>Mài bóng cạnh</span><b>${fmt(r.tienMai)}đ</b></div>
+        <div class="sq-ct"><span>Keo (${(Math.round(r.keoM * 100) / 100).toLocaleString('vi-VN')}m × ${fmt(ghCfg.keo)})</span><b>${fmt(r.tienKeo)}đ</b></div>
+        <div class="sq-ct lon"><span>Tổng vốn</span><b>${fmt(r.von)}đ</b></div>
+      </div>
+      <div class="sq-the" style="margin:0">
+        <div style="font-weight:700;margin-bottom:2px">Giá bán</div>
+        <div class="sq-ct"><span>Kính ${r.hsChung ? ghHs(r.hsChung) : '× hệ số từng tấm'}</span><b>${fmt(r.kinhBan)}đ</b></div>
+        <div class="sq-ct"><span>Mài bóng cạnh</span><b>${fmt(r.tienMai)}đ</b></div>
+        <div class="sq-ct"><span>Công dán (${ghM2(r.m2)} m²)</span><b>${fmt(r.tienCong)}đ</b></div>
+        <div class="sq-ct"><span>Phí cố định (${r.mmMax} ly)</span><b>${fmt(r.phi)}đ</b></div>
+        <div class="sq-ct lon"><span>Giá bán</span><b>${fmt(r.ban)}đ</b></div>
+      </div>
     </div>
-    <button class="btn-outline" style="width:100%;margin-top:8px" onclick="ghChep()">Sao chép kích thước cắt kính</button>`;
+    <div class="sq-the" style="margin-top:8px;display:flex;justify-content:space-between;align-items:center">
+      <span>Lời</span><b class="${lai >= 0 ? 'xanh' : 'do'}" style="font-size:18px">${fmt(lai)}đ${r.ban ? ` <span style="font-size:12px;font-weight:400;color:var(--text2)">(${Math.round(lai / r.ban * 100)}% giá bán)</span>` : ''}</b>
+    </div>
+    ${r.thieuGia ? '<div class="sq-ghi vang">Có tấm chưa có giá kính — xem bảng giá bên dưới.</div>' : ''}
+    ${r.tam.some(x => x.maiUoc) ? '<div class="sq-ghi">Mài "(ước)": bảng mài chưa có độ dày này, đang lấy giá độ dày lớn hơn gần nhất.</div>' : ''}
+    <div class="sq-ghi">Giá bán làm tròn lên hàng chục nghìn. Lời = giá bán − kính − mài − keo (tiền công dán tính vào lời).</div>
+    <button class="btn-outline" style="width:100%;margin-top:6px" onclick="ghChep()">Sao chép kích thước cắt kính</button>`;
 }
 window.ghChep = async function() {
-  const r = ghTinhSo(); if (r.loi) { showToast(r.loi, true); return; }
+  const r = ghTinhForm(); if (r.loi) { showToast(r.loi, true); return; }
   const txt = [`Hồ ${ghCm(r.L)}×${ghCm(r.W)}×${ghCm(r.H)} cm (kích thước ngoài)`,
     ...r.tam.map(x => `- ${GH_TEN_TAM[x.k]}: ${x.sl > 1 ? x.sl + ' tấm ' : ''}${ghCm(x.a)} × ${ghCm(x.b)} cm · ${GH_LOAI[x.loai]} ${x.mm}mm${x.cl ? ' cường lực' : ''}`),
     ghF.mai !== 'khong' ? `Mài bóng: ${GH_MAI[ghF.mai].toLowerCase()}` : ''].filter(Boolean).join('\n');
   try { await navigator.clipboard.writeText(txt); showToast('Đã sao chép kích thước cắt kính'); }
   catch(e) { prompt('Sao chép đoạn này:', txt); }
 };
+// ----- Bảng giá các cỡ hồ chuẩn: full 1 loại kính, cùng độ dày, không cường lực, mài theo lựa chọn ở trên -----
+window.ghBatBang = () => { ghMoBang = !ghMoBang; renderTinhGiaHo(); if (ghMoBang) setTimeout(() => document.getElementById('gh-bang')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50); };
+function ghHtmlBang() {
+  const o = (d, r, c, mm, loai) => {
+    if (!ghDsMm(loai).includes(Number(mm))) return '<td style="text-align:right;color:var(--text2)">—</td>';
+    const t = Object.fromEntries(['day', 'truoc', 'sau', 'hong'].map(k => [k, { loai, mm: Number(mm), cl: false }]));
+    const x = ghTinhHo(d, r, c, t, ghF.mai);
+    return x.loi ? '<td style="text-align:right">—</td>' : `<td style="text-align:right;padding:5px 4px"><b>${fmt(x.ban)}</b><div style="font-size:11px;color:var(--text2)">lời ${fmt(x.ban - x.von)}</div></td>`;
+  };
+  return `<div class="sq-the" style="margin-top:8px;overflow-x:auto">
+    <table style="width:100%;border-collapse:collapse;font-size:13px;min-width:420px">
+      <tr style="color:var(--text2);text-align:right"><th style="text-align:left;padding:5px 4px">Hồ (cm)</th><th style="text-align:left">Ly</th>${Object.values(GH_LOAI_NGAN).map(n => `<th>Full ${n}</th>`).join('')}</tr>
+      ${(ghCfg.coChuan || []).map(([d, r, c, mm]) => `<tr style="border-top:1px solid var(--border)"><td style="padding:5px 4px">${d}×${r}×${c}</td><td>${mm}</td>${Object.keys(GH_LOAI).map(l => o(d, r, c, mm, l)).join('')}</tr>`).join('')}
+    </table>
+    <div class="sq-ghi">Mài: ${GH_MAI[ghF.mai].toLowerCase()}. Sửa danh sách cỡ hồ trong "Bảng giá kính, hệ số, công".</div>
+  </div>`;
+}
 // ----- Bảng giá (Admin sửa, lưu cau_hinh/gia_kinh) -----
 window.ghBatGia = (mo) => { ghMoGia = mo === true ? true : !ghMoGia; renderTinhGiaHo(); if (ghMoGia) setTimeout(() => document.getElementById('gh-gia')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50); };
 function ghHtmlGia() {
   const o = (id, v) => `<input id="${id}" inputmode="numeric" value="${v ? Number(v).toLocaleString('vi-VN') : ''}" oninput="dinhDangTien(this)" style="width:100%;padding:5px 6px;text-align:right;font-size:13px">`;
-  const bangKinh = (l) => `<div style="font-weight:700;margin:12px 0 4px">${GH_LOAI[l]} <span style="font-weight:400;font-size:12px;color:var(--text2)">(đ/m²)</span></div>
-    <table style="width:100%;border-collapse:collapse;font-size:13px"><tr style="color:var(--text2)"><th style="text-align:left;width:70px">Dày</th><th>Thường</th><th>Cường lực</th></tr>
-    ${ghDsMm(l).map(m => `<tr><td>${m}mm</td><td>${o(`ghg-${l}-${m}-0`, ghCfg.kinh[l][m]?.[0])}</td><td>${o(`ghg-${l}-${m}-1`, ghCfg.kinh[l][m]?.[1])}</td></tr>`).join('')}</table>`;
-  const dsMai = (n) => Object.keys(ghCfg.mai[n]).map(Number).sort((a, b) => a - b);
-  const bangMai = `<div style="font-weight:700;margin:12px 0 4px">Mài bóng cạnh <span style="font-weight:400;font-size:12px;color:var(--text2)">(đ/mét dài)</span></div>
-    <table style="width:100%;border-collapse:collapse;font-size:13px"><tr style="color:var(--text2)"><th style="text-align:left;width:70px">Dày</th><th>Kính trắng</th><th>Siêu trong</th></tr>
-    ${[...new Set([...dsMai('trang'), ...dsMai('st')])].sort((a, b) => a - b).map(m => `<tr><td>${m}mm</td><td>${o(`ghm-trang-${m}`, ghCfg.mai.trang[m])}</td><td>${o(`ghm-st-${m}`, ghCfg.mai.st[m])}</td></tr>`).join('')}</table>`;
-  const k = ghCfg.keo || {};
+  const oHs = (id, v) => `<input id="${id}" inputmode="decimal" value="${v ? String(v).replace('.', ',') : ''}" style="width:100%;padding:5px 6px;text-align:right;font-size:13px">`;
+  const tieuDe = (t, phu) => `<div style="font-weight:700;margin:14px 0 4px">${t}${phu ? ` <span style="font-weight:400;font-size:12px;color:var(--text2)">${phu}</span>` : ''}</div>`;
+  const bang = (dau, dong) => `<table style="width:100%;border-collapse:collapse;font-size:13px"><tr style="color:var(--text2)"><th style="text-align:left;width:64px">Dày</th>${dau.map(x => `<th>${x}</th>`).join('')}</tr>${dong}</table>`;
+  const bangKinh = (l) => tieuDe(GH_LOAI[l], '(giá mua, đ/m²)') + bang(['Thường', 'Cường lực'],
+    ghDsMm(l).map(m => `<tr><td>${m}mm</td><td>${o(`ghg-${l}-${m}-0`, ghCfg.kinh[l][m]?.[0])}</td><td>${o(`ghg-${l}-${m}-1`, ghCfg.kinh[l][m]?.[1])}</td></tr>`).join(''));
+  const dsMai = [...new Set([...Object.keys(ghCfg.mai.trang), ...Object.keys(ghCfg.mai.st)].map(Number))].sort((a, b) => a - b);
+  const dsMm = ghTatCaMm();
   return `<div class="sq-the" style="margin-top:8px">
+    ${tieuDe('Hệ số lời trên tiền kính', '(giá bán kính = giá mua × hệ số)')}
+    ${bang(Object.values(GH_LOAI_NGAN), dsMm.map(m => `<tr><td>${m}mm</td>${Object.keys(GH_LOAI).map(l => `<td>${ghDsMm(l).includes(m) ? oHs(`ghh-${l}-${m}`, ghCfg.heSo[l]?.[m]) : ''}</td>`).join('')}</tr>`).join(''))}
+    ${tieuDe('Công dán và phí cố định', '(phí cố định tính theo kính dày nhất của hồ)')}
+    ${bang(['Công dán (đ/m²)', 'Phí cố định (đ/hồ)'], dsMm.map(m => `<tr><td>${m}mm</td><td>${o(`ghc-${m}`, ghCfg.cong[m])}</td><td>${o(`ghp-${m}`, ghCfg.phi[m])}</td></tr>`).join(''))}
     ${Object.keys(GH_LOAI).map(bangKinh).join('')}
-    ${bangMai}
-    <div style="font-weight:700;margin:12px 0 4px">Keo + công dán</div>
-    <div style="display:flex;gap:8px"><input id="ghk-gia" inputmode="numeric" value="${k.gia ? Number(k.gia).toLocaleString('vi-VN') : ''}" oninput="dinhDangTien(this)" placeholder="0" style="flex:1;min-width:0;padding:6px;text-align:right">
-      <select id="ghk-cach" style="flex:1;min-width:0;padding:6px">${Object.entries(GH_KEO).map(([v, n]) => `<option value="${v}"${k.cach === v ? ' selected' : ''}>${n}</option>`).join('')}</select></div>
-    <div class="sq-ghi">Mét đường keo = 4 cạnh đứng + chu vi đáy. Ô mài để trống là độ dày đó không có giá mài.</div>
+    ${tieuDe('Mài bóng cạnh', '(đ/mét dài)')}
+    ${bang(['Kính trắng', 'Siêu trong'], dsMai.map(m => `<tr><td>${m}mm</td><td>${o(`ghm-trang-${m}`, ghCfg.mai.trang[m])}</td><td>${o(`ghm-st-${m}`, ghCfg.mai.st[m])}</td></tr>`).join(''))}
+    ${tieuDe('Keo', '(giá vốn, đ/mét đường keo = 4 cạnh đứng + chu vi đáy)')}
+    ${o('ghk-gia', ghCfg.keo)}
+    ${tieuDe('Cỡ hồ chuẩn', '(mỗi dòng: dài x rộng x cao độ dày, VD 60x30x36 8)')}
+    <textarea id="gh-co" rows="8" style="width:100%;font-size:13px;padding:6px">${(ghCfg.coChuan || []).map(([d, r, c, mm]) => `${d}x${r}x${c} ${mm}`).join('\n')}</textarea>
+    <div class="sq-ghi">Ô mài để trống là độ dày đó không có giá mài (lấy giá độ dày lớn hơn gần nhất).</div>
     <button class="btn-g" style="margin-top:10px" onclick="ghLuuGia()">Lưu bảng giá</button>
   </div>`;
 }
 window.ghLuuGia = async function() {
   const so = (id) => { const o = document.getElementById(id); return o ? (docTien(o) || 0) : 0; };
-  const kinh = {}; Object.keys(GH_LOAI).forEach(l => { kinh[l] = {}; ghDsMm(l).forEach(m => { kinh[l][m] = [so(`ghg-${l}-${m}-0`), so(`ghg-${l}-${m}-1`)]; }); });
+  const hsO = (id) => { const o = document.getElementById(id); const v = o ? Number(String(o.value || '').replace(',', '.')) : 0; return v > 0 && v < 20 ? Math.round(v * 1000) / 1000 : 0; };
+  const kinh = {}, heSo = {}, cong = {}, phi = {};
+  Object.keys(GH_LOAI).forEach(l => { kinh[l] = {}; heSo[l] = {}; ghDsMm(l).forEach(m => { kinh[l][m] = [so(`ghg-${l}-${m}-0`), so(`ghg-${l}-${m}-1`)]; const h = hsO(`ghh-${l}-${m}`); if (h) heSo[l][m] = h; }); });
+  ghTatCaMm().forEach(m => { const c = so(`ghc-${m}`), p = so(`ghp-${m}`); if (c) cong[m] = c; if (p) phi[m] = p; });
   const mai = { trang: {}, st: {} };
-  ['trang', 'st'].forEach(n => { const ds = [...new Set([...Object.keys(ghCfg.mai.trang), ...Object.keys(ghCfg.mai.st)].map(Number))];
-    ds.forEach(m => { const v = so(`ghm-${n}-${m}`); if (v) mai[n][m] = v; }); });
-  const keo = { cach: document.getElementById('ghk-cach')?.value || 'met', gia: so('ghk-gia') };
+  const dsMai = [...new Set([...Object.keys(ghCfg.mai.trang), ...Object.keys(ghCfg.mai.st)].map(Number))];
+  ['trang', 'st'].forEach(n => dsMai.forEach(m => { const v = so(`ghm-${n}-${m}`); if (v) mai[n][m] = v; }));
+  const coChuan = String(document.getElementById('gh-co')?.value || '').split('\n').map(x => x.trim()).filter(Boolean).map(x => {
+    const m = x.match(/^(\d+(?:[.,]\d+)?)\s*[x×*]\s*(\d+(?:[.,]\d+)?)\s*[x×*]\s*(\d+(?:[.,]\d+)?)\s+(\d+)/i);
+    return m ? [ghSo(m[1]), ghSo(m[2]), ghSo(m[3]), Number(m[4])] : null;
+  });
+  if (coChuan.some(x => !x)) { showToast('Cỡ hồ chuẩn: có dòng sai dạng (VD đúng: 60x30x36 8)', true); return; }
+  const duLieu = { kinh, mai, keo: so('ghk-gia'), heSo, cong, phi, coChuan: coChuan.map(([d, r, c, mm]) => ({ d, r, c, mm })) };
   try {
-    await setDoc(doc(db, 'cau_hinh', 'gia_kinh'), { kinh, mai, keo, suaLuc: serverTimestamp(), suaBoi: { uid: currentUser.uid, ten: currentUserData.ten || '' } });
-    ghCfg = { kinh, mai, keo, daLuu: true };
+    await setDoc(doc(db, 'cau_hinh', 'gia_kinh'), { ...duLieu, suaLuc: serverTimestamp(), suaBoi: { uid: currentUser.uid, ten: currentUserData.ten || '' } });
+    ghCfg = { ...duLieu, coChuan, daLuu: true };
     showToast('Đã lưu bảng giá'); renderTinhGiaHo();
   } catch(e) { showToast('Không lưu được: ' + e.message, true); }
 };
@@ -34867,7 +34941,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v924</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v925</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -34925,7 +34999,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v924</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v925</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -34975,7 +35049,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v924</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v925</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -34992,7 +35066,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v924</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v925</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
