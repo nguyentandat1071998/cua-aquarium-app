@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 931;
+  const APP_VERSION = 932;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -11558,10 +11558,9 @@ window.kvXacNhanHuy = async function(id, maPC) {
 // Quẹt thẻ = phiếu chi hình thức thẻ: quỹ không đổi. Vật tư / Quảng cáo / Phí và lãi thẻ / Chi khác tính chi phí ngày quẹt,
 // Nhập hàng không tính (đã nằm trong giá vốn). Thanh toán thẻ = phiếu chi từ quỹ, không tính chi phí lần nữa.
 // Phiếu chi tay và Thanh toán trong đơn đặt hàng chọn được thẻ ở ô Hình thức. Trước hạn trả 3 ngày: ghi việc vào Việc cần làm.
-// v929: mỗi thẻ cài ngày cần thanh toán hàng tháng -> app tự tính hạn kỳ tới (đã thanh toán kỳ này thì sang tháng sau);
-// số phải trả nhập theo sao kê gắn với kỳ (kyPhaiTra) — sang kỳ mới mà chưa nhập thì hiện 'chưa nhập'.
-// v931: thêm ngày chốt sao kê -> app tự tính kỳ: quẹt đến hết ngày chốt vào sao kê kỳ này, quẹt sau ngày chốt sang kỳ sau.
-// Phải trả kỳ này = dư nợ hiện tại − quẹt sau ngày chốt (đã trừ các lần thanh toán). Dư nợ đầu coi như nằm trong sao kê gần nhất.
+// v932: Chốt sao kê bằng nút — khi ngân hàng báo sao kê thì bấm "Chốt sao kê" (chọn ngày chốt, hạn thanh toán).
+// Quẹt đến hết ngày chốt thuộc sao kê đó; quẹt sau ngày chốt sang kỳ sau. Phải trả kỳ này = dư nợ hiện tại − quẹt sau ngày chốt
+// (tức dư nợ ngày chốt − đã trả sau chốt). Ngày cần thanh toán của thẻ dùng làm hạn mặc định khi chốt. Lịch sử chốt lưu ở thẻ (saoKe).
 const CNT_LOAI = { vat_tu: 'Vật tư', quang_cao: 'Quảng cáo', phi_lai: 'Phí và lãi thẻ', chi_khac: 'Chi khác', nhap_hang: 'Nhập hàng' };
 let cntDs = null, cntLuc = 0, cntCachTra = 'chuyenkhoan', cntLoaiQuet = 'vat_tu';
 async function cntTai(ep) {
@@ -11571,49 +11570,33 @@ async function cntTai(ep) {
 const cntTim = (id) => (cntDs || []).find(t => t.id === id);
 function cntConNgay(han) { if (!/^\d{4}-\d{2}-\d{2}$/.test(String(han || ''))) return null; const d = new Date(han + 'T00:00:00'), nay = new Date(); nay.setHours(0, 0, 0, 0); return Math.round((d - nay) / 86400000); }
 function cntHanChu(han) { const n = cntConNgay(han); if (n == null) return ''; const d = han.split('-').reverse().slice(0, 2).join('/'); return n > 0 ? `${d} (còn ${n} ngày)` : n === 0 ? `${d} (hôm nay)` : `${d} (quá ${-n} ngày)`; }
-const cntNgayThang = (y, m, d) => ngayLocal(new Date(y, m, Math.min(d, new Date(y, m + 1, 0).getDate())));
 const cntDM = (n) => n ? String(n).split('-').reverse().slice(0, 2).join('/') : '';
-// Kỳ sao kê (chỉ khi có ngày chốt): chốt gần nhất ≤ hôm nay, hạn trả của kỳ đó, kỳ sau, quẹt sau ngày chốt, số phải trả
+const cntNgayThang = (y, m, d) => ngayLocal(new Date(y, m, Math.min(d, new Date(y, m + 1, 0).getDate())));
+const cntDsSaoKe = (t) => (Array.isArray(t?.saoKe) ? t.saoKe : []).filter(x => /^\d{4}-\d{2}-\d{2}$/.test(String(x?.ngay || ''))).slice().sort((a, b) => String(a.ngay).localeCompare(String(b.ngay)));
+// Dư nợ đến hết ngày x (từ dư nợ hiện tại trừ ngược các giao dịch sau ngày x)
+function cntDuNoDen(t, x) {
+  const hl = (t.giaoDich || []).filter(g => g.trangThai === 'hieu_luc' && String(g.ngay || '') > x);
+  const quet = hl.filter(g => g.cach === 'the').reduce((a, g) => a + (Number(g.soTien) || 0), 0);
+  const tra = hl.filter(g => g.hangMuc === 'tra_the' && !g.khongTinhNo).reduce((a, g) => a + (Number(g.soTien) || 0), 0);
+  return { duNo: (Number(t.duNo) || 0) - quet + tra, quet, tra };
+}
+// Kỳ sao kê đang tính = lần chốt gần nhất
 function cntKySaoKe(t) {
-  const C = Number(t?.ngayChot) || 0, D = Number(t?.ngayTT) || 0;
-  if (!C) return null;
-  const nay = new Date(), homNay = ngayLocal(nay);
-  const y = nay.getFullYear(); let m = nay.getMonth();
-  if (cntNgayThang(y, m, C) > homNay) m -= 1;
-  const chot = cntNgayThang(y, m, C), chotSau = cntNgayThang(y, m + 1, C);
-  const han = D ? cntNgayThang(y, D > C ? m : m + 1, D) : '', hanSau = D ? cntNgayThang(y, D > C ? m + 1 : m + 2, D) : '';
-  const hl = (t.giaoDich || []).filter(x => x.trangThai === 'hieu_luc' && String(x.ngay || '') > chot);
-  const quetSau = hl.filter(x => x.cach === 'the').reduce((a, x) => a + (Number(x.soTien) || 0), 0);
-  const traSau = hl.filter(x => x.hangMuc === 'tra_the' && !x.khongTinhNo).reduce((a, x) => a + (Number(x.soTien) || 0), 0);
-  const duNo = Number(t.duNo) || 0;
-  return { chot, han, chotSau, hanSau, quetSau, traSau, duNoChot: duNo - quetSau + traSau, phaiTra: Math.max(0, duNo - quetSau) };
+  const s = cntDsSaoKe(t).pop(); if (!s) return null;
+  const x = cntDuNoDen(t, s.ngay);
+  return { chot: s.ngay, han: s.han || '', soNH: s.soNH != null ? Number(s.soNH) : null, quetSau: x.quet, traSau: x.tra, duNoChot: x.duNo,
+    phaiTra: Math.max(0, Math.round((Number(t.duNo) || 0) - x.quet)) };
 }
-// Một lần quẹt ngày x vào sao kê nào: ngày chốt đầu tiên ≥ x, hạn trả của sao kê đó
-function cntKyCuaNgay(t, ngay) {
-  const C = Number(t?.ngayChot) || 0, D = Number(t?.ngayTT) || 0;
-  if (!C || !/^\d{4}-\d{2}-\d{2}$/.test(String(ngay || ''))) return null;
-  const [y, m1] = ngay.split('-').map(Number); let m = m1 - 1;
-  if (cntNgayThang(y, m, C) < ngay) m += 1;
-  return { chot: cntNgayThang(y, m, C), han: D ? cntNgayThang(y, D > C ? m : m + 1, D) : '' };
+// Hạn mặc định khi chốt: ngày cần thanh toán đầu tiên sau ngày chốt
+function cntHanMacDinh(t, chot) {
+  const D = Number(t?.ngayTT) || 0; if (!D || !/^\d{4}-\d{2}-\d{2}$/.test(String(chot || ''))) return '';
+  const [y, m] = chot.split('-').map(Number); let h = cntNgayThang(y, m - 1, D);
+  if (h <= chot) h = cntNgayThang(y, m, D);
+  return h;
 }
-// Hạn kỳ tới: ngày cần thanh toán của tháng này; đã thanh toán (từ 20 ngày trước hạn) hoặc thẻ mới thêm sau hạn -> tháng sau
-function cntHanKy(t) {
-  const k = cntKySaoKe(t);
-  if (k) return k.phaiTra > 0 ? k.han : k.hanSau;
-  const d = Number(t?.ngayTT) || 0;
-  if (!d) return /^\d{4}-\d{2}-\d{2}$/.test(String(t?.hanTra || '')) ? t.hanTra : '';
-  const nay = new Date();
-  const thang = (y, m) => ngayLocal(new Date(y, m, Math.min(d, new Date(y, m + 1, 0).getDate())));
-  let han = thang(nay.getFullYear(), nay.getMonth());
-  const traCuoi = (t.giaoDich || []).filter(x => x.hangMuc === 'tra_the' && x.trangThai === 'hieu_luc' && !x.khongTinhNo).map(x => String(x.ngay || '')).sort().pop() || '';
-  const moc = ngayLocal(new Date(new Date(han + 'T00:00:00').getTime() - 20 * 86400000));
-  const tao = t.taoLuc && !isNaN(new Date(t.taoLuc)) ? ngayLocal(new Date(t.taoLuc)) : '';
-  if (traCuoi ? traCuoi >= moc : (tao && tao > han)) han = thang(nay.getFullYear(), nay.getMonth() + 1);
-  return han;
-}
-// Số phải trả của kỳ đang tới (nhập theo sao kê); sang kỳ mới mà chưa nhập lại thì coi như chưa có
-const cntPhaiTra = (t) => { const k = cntKySaoKe(t); if (k) return k.phaiTra; return (!t.ngayTT || t.kyPhaiTra === cntHanKy(t)) ? (Number(t.phaiTraKy) || 0) : 0; };
-const cntCanTra = (t) => cntKySaoKe(t) ? cntPhaiTra(t) > 0 : (cntPhaiTra(t) > 0 || Number(t.duNo) > 0);
+const cntHanKy = (t) => { const k = cntKySaoKe(t); return k && k.phaiTra > 0 ? k.han : ''; };
+const cntPhaiTra = (t) => { const k = cntKySaoKe(t); return k ? k.phaiTra : 0; };
+const cntCanTra = (t) => cntPhaiTra(t) > 0;
 const cntGap = (t) => { const h = cntHanKy(t); return h && cntCanTra(t) && cntConNgay(h) <= 3; };
 // Tên hình thức của phiếu / dòng thanh toán (tiền mặt, chuyển khoản, thẻ)
 function sqTenCach(x) { return x?.cach === 'the' ? 'Thẻ ' + (x.theTen || cntTim(x.theId)?.ten || '') : x?.cach === 'tienmat' ? 'Tiền mặt' : 'Chuyển khoản'; }
@@ -11645,11 +11628,11 @@ function cntVe() {
     <div class="sq-ghi">Dư nợ = dư nợ đầu + đã quẹt − đã trả. Quẹt thẻ không đổi quỹ: Vật tư, Quảng cáo, Phí và lãi thẻ, Chi khác tính chi phí ngày quẹt; Nhập hàng không tính (đã nằm trong giá vốn). Thanh toán thẻ trừ quỹ, không tính chi phí lần nữa.</div>`;
 }
 function cntDongKy(t, gap) {
-  const k = cntKySaoKe(t), han = cntHanKy(t), phai = cntPhaiTra(t);
-  const hanChu = han ? ` · hạn <b style="color:${gap ? '#DC2626' : 'var(--text)'}">${cntHanChu(han)}</b>` : ' · chưa cài ngày thanh toán';
-  if (!k) return (phai ? `Phải trả kỳ này <b style="color:var(--text)">${fmt(phai)}đ</b>` : 'Chưa nhập số phải trả kỳ này') + hanChu;
-  return (phai ? `Phải trả kỳ này <b style="color:var(--text)">${fmt(phai)}đ</b>` + hanChu : `Đã trả đủ sao kê chốt ${cntDM(k.chot)}`)
-    + (k.quetSau ? `<br>Quẹt sau chốt ${cntDM(k.chot)}: <b style="color:var(--text)">${fmt(k.quetSau)}đ</b> → trả kỳ sau${k.hanSau ? ` (hạn ${cntDM(k.hanSau)})` : ''}` : '');
+  const k = cntKySaoKe(t);
+  if (!k) return 'Chưa chốt sao kê — ngân hàng báo sao kê thì bấm “Chốt sao kê”';
+  const han = k.han ? ` · hạn <b style="color:${gap ? '#DC2626' : 'var(--text)'}">${cntHanChu(k.han)}</b>` : '';
+  return (k.phaiTra ? `Phải trả kỳ này <b style="color:var(--text)">${fmt(k.phaiTra)}đ</b>${han}` : `Đã trả đủ sao kê chốt ${cntDM(k.chot)}`)
+    + (k.quetSau ? `<br>Quẹt sau chốt ${cntDM(k.chot)}: <b style="color:var(--text)">${fmt(k.quetSau)}đ</b> → kỳ sau` : '');
 }
 function cntThe(t) {
   const gap = cntGap(t);
@@ -11659,8 +11642,9 @@ function cntThe(t) {
         <div style="font-size:12px;color:var(--text2)">${cntDongKy(t, gap)}</div></div>
       <div style="text-align:right;flex-shrink:0"><div style="font-size:11px;color:var(--text2)">Dư nợ</div><b style="font-size:16px;color:#DC2626">${fmt(t.duNo || 0)}đ</b></div>
     </div>
-    <div style="display:flex;gap:6px;margin-top:8px">
+    <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">
       <button class="btn-xs" onclick="event.stopPropagation();cntMoQuet('${t.id}')">+ Quẹt thẻ</button>
+      <button class="btn-xs" style="border-color:#7C3AED;color:#7C3AED;font-weight:600" onclick="event.stopPropagation();cntMoChot('${t.id}')">Chốt sao kê</button>
       <button class="btn-xs" style="border-color:#0F766E;color:#0F766E;font-weight:600" onclick="event.stopPropagation();cntMoTra('${t.id}')">Thanh toán thẻ</button>
     </div>
   </div>`;
@@ -11672,19 +11656,20 @@ window.cntXem = function(id) {
   const dong = (a, b) => `<div class="sq-ct"><span>${a}</span><b>${b}</b></div>`;
   const ngayChu = (n) => n ? String(n).split('-').reverse().slice(0, 2).join('/') : '';
   const k = cntKySaoKe(t), mo = (x) => `<span style="font-weight:400;color:var(--text2)">${x}</span>`;
-  const dongKy = k ? `
-    ${dong('Ngày chốt sao kê', `ngày ${t.ngayChot} hàng tháng`)}
+  const lich = cntDsSaoKe(t).reverse().slice(0, 6);
+  const dongKy = `
     ${dong('Ngày cần thanh toán', t.ngayTT ? `ngày ${t.ngayTT} hàng tháng` : mo('chưa cài'))}
-    ${dong('Sao kê kỳ này', `chốt ${cntDM(k.chot)}${k.han ? ' · hạn ' + cntHanChu(k.han) : ''}`)}
+    ${k ? `
+    ${dong('Sao kê gần nhất', `chốt ${cntDM(k.chot)}${k.han ? ' · hạn ' + cntHanChu(k.han) : ''}`)}
     ${dong('Dư nợ ngày chốt', fmt(k.duNoChot) + 'đ')}
+    ${k.soNH != null && k.soNH !== k.duNoChot ? dong('Số trên sao kê ngân hàng', `${fmt(k.soNH)}đ <span style="font-weight:400;color:#DC2626">(lệch ${fmt(Math.abs(k.soNH - k.duNoChot))}đ)</span>`) : ''}
     ${k.traSau ? dong('Đã trả sau ngày chốt', '−' + fmt(k.traSau) + 'đ') : ''}
     ${dong('Phải trả kỳ này', k.phaiTra ? fmt(k.phaiTra) + 'đ' : mo('đã trả đủ'))}
-    ${dong('Quẹt sau ngày chốt', (k.quetSau ? fmt(k.quetSau) + 'đ' : '0đ') + ' <span style="font-weight:400;color:var(--text2)">→ kỳ sau</span>')}
-    ${dong('Kỳ sau', `chốt ${cntDM(k.chotSau)}${k.hanSau ? ' · hạn ' + cntDM(k.hanSau) : ''}`)}
-    <div class="sq-ghi">Dư nợ ngày chốt nên khớp với sao kê ngân hàng. Lệch thì thêm lần quẹt còn thiếu (VD: Phí và lãi thẻ) với đúng ngày.</div>` : `
-    ${dong('Ngày cần thanh toán', t.ngayTT ? `ngày ${t.ngayTT} hàng tháng` : mo('chưa cài'))}
-    ${dong('Hạn kỳ tới', cntHanKy(t) ? cntHanChu(cntHanKy(t)) : mo('—'))}
-    ${dong('Phải trả kỳ này', cntPhaiTra(t) ? fmt(cntPhaiTra(t)) + 'đ' : mo('chưa nhập'))}`;
+    ${dong('Quẹt sau ngày chốt', fmt(k.quetSau) + 'đ ' + mo('→ kỳ sau'))}` : dong('Sao kê', mo('chưa chốt lần nào'))}
+    ${lich.length ? `<div style="font-size:12px;font-weight:600;color:var(--text2);margin:12px 0 2px">CÁC LẦN CHỐT SAO KÊ</div>
+      ${lich.map((s, i) => `<div style="display:flex;gap:8px;align-items:center;padding:5px 0;border-bottom:1px dashed var(--border);font-size:13px">
+        <div style="flex:1">Chốt <b>${cntDM(s.ngay)}</b>${s.han ? ` · hạn ${cntDM(s.han)}` : ''}</div><b>${fmt(s.soApp || 0)}đ</b>
+        ${i === 0 ? `<button class="btn-xs" style="background:transparent;color:var(--text2);padding:2px 6px" title="Hủy lần chốt này" onclick="cntHuyChot('${t.id}','${s.ngay}')">✕</button>` : ''}</div>`).join('')}` : ''}`;
   const gd = (t.giaoDich || []).slice(0, 60).map(x => {
     const tra = x.hangMuc === 'tra_the', huy = x.trangThai === 'huy';
     const nhan = tra ? `Thanh toán thẻ · ${x.cach === 'tienmat' ? 'Tiền mặt' : escHtml(ttTenTk(x.tk || ''))}` : x.thamChieu?.loai === 'don_dat_hang' ? `Trả NCC · đơn ${escHtml(x.thamChieu.id || '')}` : escHtml(x.danhMuc || 'Quẹt thẻ');
@@ -11707,6 +11692,7 @@ window.cntXem = function(id) {
     ${gd || '<div style="font-size:13px;color:var(--text2);padding:4px 0">Chưa có giao dịch.</div>'}`,
     `<button class="btn-outline" style="flex:1" onclick="cntMoForm('${t.id}')">Sửa thẻ</button>
      <button class="btn-outline" style="flex:1" onclick="cntMoQuet('${t.id}')">+ Quẹt</button>
+     <button class="btn-outline" style="flex:1;color:#7C3AED;border-color:#7C3AED" onclick="cntMoChot('${t.id}')">Chốt sao kê</button>
      <button class="btn-g" style="flex:1;margin:0;background:#0F766E" onclick="cntMoTra('${t.id}')">Thanh toán</button>`);
   ddbCanhGiua('cnt-xem');
 };
@@ -11717,39 +11703,20 @@ window.cntMoForm = function(id) {
   ddbMoKhung('cnt-form', t ? 'Sửa thẻ' : 'Thêm thẻ', t ? escHtml(t.ten || '') : 'Chỉ đặt tên thẻ, không ghi số thẻ', `
     <div class="field"><label>Tên thẻ</label><input id="cntf-ten" maxlength="40" value="${escHtml(t?.ten || '')}" placeholder="VD: VP, Sacom"></div>
     <div class="field"><label>Dư nợ đầu</label>${o('cntf-dau', t?.duNoDau)}</div>
-    <div class="sq-ghi" style="margin-top:-4px">Số còn nợ trên sao kê gần nhất. Các lần quẹt sau ngày chốt của sao kê đó thì ghi bằng “+ Quẹt thẻ” với đúng ngày.</div>
-    <div style="display:flex;gap:8px">
-      <div class="field" style="flex:1"><label>Ngày chốt sao kê</label><input id="cntf-chot" inputmode="numeric" maxlength="2" value="${t?.ngayChot || ''}" placeholder="VD: 20" style="text-align:center" oninput="cntDoiChot()"></div>
-      <div class="field" style="flex:1"><label>Ngày cần thanh toán</label><input id="cntf-ngaytt" inputmode="numeric" maxlength="2" value="${t?.ngayTT || ''}" placeholder="VD: 5" style="text-align:center"></div>
-    </div>
-    <div class="field" id="cntf-ky-o" style="${t?.ngayChot ? 'display:none' : ''}"><label>Phải trả kỳ này (theo sao kê)</label>${o('cntf-ky', t && !t.ngayChot ? cntPhaiTra(t) : 0)}</div>
-    <div class="sq-ghi" id="cntf-ghi-ky" style="margin-top:-4px">${cntGhiKyForm(!!t?.ngayChot)}</div>
+    <div class="sq-ghi" style="margin-top:-4px">Dư nợ lúc bắt đầu theo dõi trong app. Mẹo: nhập số trên sao kê gần nhất, rồi bấm “Chốt sao kê” chọn đúng ngày chốt của sao kê đó; các lần quẹt sau ngày đó ghi bằng “+ Quẹt thẻ” với đúng ngày.</div>
+    <div class="field"><label>Ngày cần thanh toán (hàng tháng)</label><input id="cntf-ngaytt" inputmode="numeric" maxlength="2" value="${t?.ngayTT || ''}" placeholder="VD: 5" style="text-align:center;max-width:120px"></div>
+    <div class="sq-ghi" style="margin-top:-4px">Dùng làm hạn mặc định khi bấm “Chốt sao kê” (sửa được mỗi lần chốt). App nhắc trong Việc cần làm trước hạn 3 ngày.</div>
     <div class="field"><label>Ghi chú</label><input id="cntf-gc" maxlength="200" value="${escHtml(t?.ghiChu || '')}"></div>`,
     `${t ? `<button class="btn-outline" style="flex:0 0 auto;color:#DC2626" onclick="cntXoa('${t.id}')">Xóa</button>` : ''}
      <button class="btn-outline" style="flex:1" onclick="cntAn('cnt-form')">Hủy</button>
      <button class="btn-g" id="cntf-luu" style="flex:1;margin:0;background:#0F766E" onclick="cntLuu('${t?.id || ''}')">Lưu</button>`);
   ddbCanhGiua('cnt-form');
 };
-function cntGhiKyForm(coChot) {
-  return coChot ? 'Quẹt đến hết ngày chốt tính vào sao kê kỳ này, quẹt sau ngày chốt sang kỳ sau. App tự tính số phải trả và hạn từng kỳ, nhắc trong Việc cần làm trước 3 ngày.'
-    : 'Nhập ngày chốt sao kê để app tự tính số phải trả từng kỳ. Không có ngày chốt thì nhập tay số phải trả theo sao kê.';
-}
-window.cntDoiChot = function() {
-  const co = !!(parseInt(document.getElementById('cntf-chot')?.value, 10) || 0);
-  const o = document.getElementById('cntf-ky-o'); if (o) o.style.display = co ? 'none' : '';
-  const g = document.getElementById('cntf-ghi-ky'); if (g) g.textContent = cntGhiKyForm(co);
-};
 window.cntLuu = async function(id) {
   const lay = (x) => String(document.getElementById(x)?.value || '').trim();
   const ngayTT = parseInt(lay('cntf-ngaytt'), 10) || 0;
   if (ngayTT < 0 || ngayTT > 31) { showToast('Ngày cần thanh toán từ 1 đến 31', true); return; }
-  const ngayChot = parseInt(lay('cntf-chot'), 10) || 0;
-  if (ngayChot < 0 || ngayChot > 31) { showToast('Ngày chốt sao kê từ 1 đến 31', true); return; }
-  if (ngayChot && ngayChot === ngayTT) { showToast('Ngày chốt và ngày cần thanh toán phải khác nhau', true); return; }
-  const tCu = id ? cntTim(id) : null;
-  const body = { lam: 'luu', ...(id ? { id } : {}), ten: lay('cntf-ten'), duNoDau: sqTien(lay('cntf-dau')), phaiTraKy: ngayChot ? 0 : sqTien(lay('cntf-ky')), ngayTT, ngayChot, ghiChu: lay('cntf-gc'),
-    hanTra: ngayTT ? '' : (tCu?.hanTra || '') };
-  body.kyPhaiTra = ngayTT && !ngayChot ? cntHanKy({ ...(tCu || { taoLuc: new Date().toISOString() }), ngayTT }) : '';   // số phải trả gắn với kỳ đang tới
+  const body = { lam: 'luu', ...(id ? { id } : {}), ten: lay('cntf-ten'), duNoDau: sqTien(lay('cntf-dau')), phaiTraKy: 0, kyPhaiTra: '', hanTra: '', ngayTT, ngayChot: 0, ghiChu: lay('cntf-gc') };
   if (!body.ten) { showToast('Nhập tên thẻ', true); return; }
   const nut = document.getElementById('cntf-luu'); if (nut) { nut.disabled = true; nut.textContent = 'Đang lưu...'; }
   try {
@@ -11758,6 +11725,64 @@ window.cntLuu = async function(id) {
     await cntTai(true); cntVe(); cntNhacHan(true);
     if (id) cntXem(id);
   } catch(e) { showToast('Không lưu được: ' + e.message, true); if (nut) { nut.disabled = false; nut.textContent = 'Lưu'; } }
+};
+// ----- Chốt sao kê: bấm khi ngân hàng báo sao kê -----
+window.cntMoChot = async function(id) {
+  try { await cntTai(true); } catch(e) { showToast(e.message, true); return; }
+  const t = cntTim(id); if (!t) return;
+  cntAn('cnt-xem');
+  const truoc = cntDsSaoKe(t).pop(), homNay = ngayLocal();
+  if (truoc && truoc.ngay >= homNay) { showToast('Hôm nay đã chốt sao kê rồi — muốn chốt lại thì hủy lần chốt đó trong chi tiết thẻ', true); return; }
+  const minN = truoc ? ngayLocal(new Date(new Date(truoc.ngay + 'T00:00:00').getTime() + 86400000)) : '';
+  ddbMoKhung('cnt-chot', 'Chốt sao kê · Thẻ ' + escHtml(t.ten || ''), 'Quẹt đến hết ngày chốt thuộc sao kê này, quẹt sau ngày chốt sang kỳ sau', `
+    <div style="display:flex;gap:8px">
+      <div class="field" style="flex:1"><label>Ngày chốt</label><input id="cntc-ngay" type="date" value="${homNay}" max="${homNay}"${minN ? ` min="${minN}"` : ''} onchange="cntTinhChot('${t.id}', true)"></div>
+      <div class="field" style="flex:1"><label>Hạn thanh toán</label><input id="cntc-han" type="date" value="${cntHanMacDinh(t, homNay)}"></div>
+    </div>
+    <div class="sq-ct"><span>Dư nợ đến hết ngày chốt (app tính)</span><b id="cntc-app">—</b></div>
+    <div class="field" style="margin-top:8px"><label>Số trên sao kê ngân hàng (không bắt buộc)</label><input id="cntc-nh" inputmode="numeric" oninput="dhDinhDangTien(this);cntTinhChot('${t.id}')" style="text-align:right" placeholder="Để trống nếu khớp"></div>
+    <div id="cntc-lech" class="sq-ghi"></div>
+    ${truoc ? `<div class="sq-ghi">Lần chốt trước: ${cntDM(truoc.ngay)}.</div>` : ''}`,
+    `<button class="btn-outline" style="flex:1" onclick="cntAn('cnt-chot')">Hủy</button>
+     <button class="btn-g" id="cntc-luu" style="flex:1;margin:0;background:#7C3AED" onclick="cntLuuChot('${t.id}')">Chốt sao kê</button>`);
+  ddbCanhGiua('cnt-chot');
+  cntTinhChot(t.id);
+};
+window.cntTinhChot = function(id, doiNgay) {
+  const t = cntTim(id); if (!t) return;
+  const ngay = String(document.getElementById('cntc-ngay')?.value || '');
+  if (doiNgay) { const h = document.getElementById('cntc-han'); const md = cntHanMacDinh(t, ngay); if (h && md) h.value = md; }
+  const app = ngay ? cntDuNoDen(t, ngay).duNo : 0;
+  const oa = document.getElementById('cntc-app'); if (oa) oa.textContent = fmt(app) + 'đ';
+  const nhS = String(document.getElementById('cntc-nh')?.value || '').trim(), nh = sqTien(nhS);
+  const ol = document.getElementById('cntc-lech'); if (!ol) return;
+  if (!nhS || nh === app) { ol.innerHTML = nhS ? '<span style="color:#16A34A">Khớp với app.</span>' : ''; return; }
+  ol.innerHTML = nh > app
+    ? `<span style="color:#DC2626">Sao kê cao hơn app ${fmt(nh - app)}đ</span> — thường là phí / lãi thẻ hoặc lần quẹt chưa ghi.
+       <label style="display:flex;gap:6px;align-items:center;margin-top:4px;color:var(--text)"><input type="checkbox" id="cntc-phi"> Ghi ${fmt(nh - app)}đ là “Phí và lãi thẻ” ngày chốt (tính chi phí)</label>`
+    : `<span style="color:#DC2626">Sao kê thấp hơn app ${fmt(app - nh)}đ</span> — kiểm tra lần quẹt ghi nhầm / trùng, hoặc khoản hoàn tiền.`;
+};
+window.cntLuuChot = async function(id) {
+  const t = cntTim(id); if (!t) return;
+  const ngay = String(document.getElementById('cntc-ngay')?.value || ''), han = String(document.getElementById('cntc-han')?.value || '');
+  if (!ngay) { showToast('Chọn ngày chốt', true); return; }
+  if (!han || han <= ngay) { showToast('Hạn thanh toán phải sau ngày chốt', true); return; }
+  const nhS = String(document.getElementById('cntc-nh')?.value || '').trim();
+  const nut = document.getElementById('cntc-luu'); if (nut) { nut.disabled = true; nut.textContent = 'Đang chốt...'; }
+  try {
+    const kq = await sqGoi('sq-the', { lam: 'chot', theId: id, ngay, han, ...(nhS ? { soNH: sqTien(nhS) } : {}), ghiPhi: !!document.getElementById('cntc-phi')?.checked });
+    cntAn('cnt-chot'); showToast(`Đã chốt sao kê ${cntDM(ngay)} · ${fmt(kq.soApp || 0)}đ${kq.maPhi ? ' · đã ghi phí ' + kq.maPhi : ''}`);
+    await cntTai(true); cntVe(); cntNhacHan(true); cntXem(id);
+  } catch(e) { showToast('Không chốt được: ' + e.message, true); if (nut) { nut.disabled = false; nut.textContent = 'Chốt sao kê'; } }
+};
+window.cntHuyChot = async function(id, ngay) {
+  const t = cntTim(id), s = cntDsSaoKe(t).pop();
+  if (!await hoiXacNhan(`Hủy lần chốt sao kê ngày ${cntDM(ngay)}?${s?.maPhi ? `\n\nPhiếu phí ${s.maPhi} ghi lúc chốt không tự hủy — hủy riêng trong giao dịch nếu cần.` : ''}`, { nguy: true, nutDongY: 'Hủy lần chốt' })) return;
+  try {
+    await sqGoi('sq-the', { lam: 'huy-chot', theId: id, ngay });
+    if (s?.han && typeof viecDong === 'function') viecDong('the', [`${id}|${s.han}`], 'Đã hủy lần chốt sao kê').catch(() => {});
+    showToast('Đã hủy lần chốt sao kê'); await cntTai(true); cntVe(); cntXem(id);
+  } catch(e) { showToast('Không hủy được: ' + e.message, true); }
 };
 window.cntXoa = async function(id) {
   if (!await hoiXacNhan('Xóa thẻ này? Chỉ xóa được khi thẻ không còn phiếu hiệu lực.', { nguy: true, nutDongY: 'Xóa' })) return;
@@ -11788,8 +11813,9 @@ window.cntMoQuet = async function(id) {
 };
 window.cntGhiKyQuet = function() {
   const o = document.getElementById('cntq-ky'); if (!o) return;
-  const t = cntTim(document.getElementById('cntq-the')?.value), k = t ? cntKyCuaNgay(t, document.getElementById('cntq-ngay')?.value || ngayLocal()) : null;
-  o.textContent = k ? `Vào sao kê chốt ${cntDM(k.chot)}${k.han ? ' · trả trước ' + cntDM(k.han) : ''}` : '';
+  const t = cntTim(document.getElementById('cntq-the')?.value), s = t ? cntDsSaoKe(t).pop() : null;
+  const ngay = String(document.getElementById('cntq-ngay')?.value || '') || ngayLocal();
+  o.textContent = !s ? '' : ngay > s.ngay ? `Sau ngày chốt ${cntDM(s.ngay)} → tính vào kỳ sau` : `Thuộc sao kê đã chốt ${cntDM(s.ngay)} → cộng vào số phải trả kỳ này`;
 };
 window.cntDatLoai = function(k) {
   cntLoaiQuet = k;
@@ -35298,7 +35324,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v931</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v932</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -35356,7 +35382,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v931</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v932</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -35406,7 +35432,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v931</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v932</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -35423,7 +35449,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v931</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v932</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
