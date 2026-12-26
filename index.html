@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 919;
+  const APP_VERSION = 920;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -10726,6 +10726,35 @@ function dhNgayVe(p, gon) {
   if (!cho) return chu;
   return `${chu} <span style="color:${con < 0 ? '#DC2626' : con <= 2 ? '#D97706' : 'var(--text2)'};font-weight:600">(${con < 0 ? 'trễ ' + (-con) + ' ngày' : con === 0 ? 'hôm nay' : 'còn ' + con + ' ngày'})</span>`;
 }
+// v920: đổi nhà cung cấp của đơn đặt hàng — công nợ tính theo đơn nên tiền hàng + số đã trả chuyển theo sang NCC mới.
+// Phiếu chi cũ trong sổ quỹ giữ nguyên người nhận (sổ quỹ không sửa). Lưu lịch sử đổi ở doiNcc.
+window.dhDoiNcc = async function(id) {
+  let p, ds;
+  try { [p, ds] = await Promise.all([getDoc(doc(db, 'don_dat_hang', id)).then(x => x.data()), dhTaiNcc(true)]); }
+  catch(e) { showToast('Không mở được: ' + e.message, true); return; }
+  if (!p || p.trangThai === 'huy') { showToast('Đơn đã hủy — không đổi được', true); return; }
+  moBangChon('Đổi nhà cung cấp · ' + (p.maPhieu || id), (ds || []).map(n => ({ gt: n.id, nhan: n.ten, phu: n.soNgayVe ? `hàng về sau ${n.soNgayVe} ngày` : (n.sdt || '') })), p.ncc?.id, async (nid) => {
+    const n = (ds || []).find(x => x.id === nid);
+    if (!n || nid === p.ncc?.id) return;
+    let daTra = 0;
+    if (dhCoGia() || dhCoTT()) { try { daTra = Number((await getDoc(doc(db, 'don_dat_hang_gia', id))).data()?.daThanhToan) || 0; } catch(e) {} }
+    if (!await hoiXacNhan(`Đổi nhà cung cấp đơn ${p.maPhieu || id}\n${p.ncc?.ten || '(chưa có)'} → ${n.ten}?\n\nTiền hàng${daTra ? ` và ${fmt(daTra)}đ đã trả` : ''} chuyển sang công nợ của ${n.ten}.${daTra ? ' Phiếu chi cũ trong sổ quỹ vẫn ghi người nhận cũ.' : ''}`, { nutDongY: 'Đổi' })) return;
+    const sua = { ncc: { id: n.id, ten: n.ten }, suaLuc: serverTimestamp(),
+      doiNcc: arrayUnion({ tu: p.ncc ? { id: p.ncc.id || '', ten: p.ncc.ten || '' } : null, sang: { id: n.id, ten: n.ten }, luc: new Date().toISOString(), nguoi: { uid: currentUser.uid, ten: currentUserData.ten || '' } }) };
+    // Đơn chưa có ngày về mà NCC mới có số ngày cố định -> tính từ ngày đặt
+    const tao = p.createdAt?.toDate ? p.createdAt.toDate() : null;
+    if (!p.duKienVe && Number(n.soNgayVe) > 0 && tao && (p.trangThai === 'cho_hang' || p.trangThai === 'nhap_mot_phan'))
+      sua.duKienVe = ngayLocal(new Date(tao.getTime() + Number(n.soNgayVe) * 86400000));
+    try {
+      await updateDoc(doc(db, 'don_dat_hang', id), sua);
+      // Đơn này đang mở sửa trong phiếu tạm -> đổi luôn ở đó
+      const nT = dhNapNhap(); nT.ds.filter(x => x.id === id).forEach(x => { x.ncc = { id: n.id, ten: n.ten }; }); dhGhiNhap();
+      nccCongNo = null;
+      showToast('Đã đổi sang ' + n.ten); dhXem(id);
+      if (activeModule === 'dathang' && activeSubTab === 'ds') plTai('dathang');
+    } catch(e) { showToast('Không đổi được: ' + e.message, true); }
+  });
+};
 window.dhSuaNgayVe = async function(id) {
   let p; try { p = (await getDoc(doc(db, 'don_dat_hang', id))).data(); } catch(e) { showToast(e.message, true); return; }
   ddbMoKhung('dh-ngayve-modal', 'Ngày hàng về dự kiến', escHtml(p?.maPhieu || id), `
@@ -10806,7 +10835,7 @@ window.dhXem = async function(id) {
   ].join('');
   ddbMoKhung('dh-ct-modal', escHtml(p.maPhieu || p.id), escHtml(p.ncc?.ten || ''), `
     <div style="background:var(--bg);border-radius:10px;padding:10px 12px;margin-bottom:10px;font-size:13px">
-      <div>Nhà cung cấp: <b>${escHtml(p.ncc?.ten || '')}</b></div>
+      <div>Nhà cung cấp: <b>${escHtml(p.ncc?.ten || '')}</b>${coQuyen('dathang') && p.trangThai !== 'huy' ? ` <a href="javascript:void(0)" onclick="dhDoiNcc('${p.id}')" style="font-size:12px">Đổi</a>` : ''}${(p.doiNcc || []).length ? `<div style="font-size:11.5px;color:var(--text2)">Đổi từ ${(p.doiNcc || []).map(x => `${escHtml(x.tu?.ten || '—')} (${escHtml(String(x.luc || '').slice(8, 10) + '/' + String(x.luc || '').slice(5, 7))} · ${escHtml(x.nguoi?.ten || '')})`).join(', ')}</div>` : ''}</div>
       <div>Kho nhận: <b style="color:#1D4ED8">${KHO_NHAP[p.kho]?.ten || ''}</b></div>
       <div>Ngày đặt: <b>${ddbThoiGian(t) || '—'}</b> · ${escHtml(p.nguoiTao?.ten || '')}</div>
       <div>Trạng thái: <b style="color:${DH_MAU_TT[p.trangThai] || 'inherit'}">${DH_TRANG_THAI[p.trangThai] || ''}</b></div>
@@ -34373,7 +34402,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v919</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v920</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -34431,7 +34460,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v919</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v920</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -34481,7 +34510,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v919</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v920</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -34498,7 +34527,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v919</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v920</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
