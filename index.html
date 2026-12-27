@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 946;
+  const APP_VERSION = 947;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -8886,7 +8886,7 @@ async function lnTai(thang) {
   if (!daNapGiaVon) await napGiaVon();
   moc('hàng hóa + giá vốn');
   const tkTra = 'Nhập hàng khách trả', tkLoi = 'Nhập hàng hoàn (giao thất bại) · hàng lỗi', hhDen = new Date(cuoi.getTime() + 150 * 86400000);
-  const [sBL, sSan, sTra, sHuy, sDnb, sSq, sCfg, sChia, sDs, sTkTra, sTkLoi, sHh, sKqTra] = await Promise.all([
+  const [sBL, sSan, sTra, sHuy, sDnb, sSq, sCfg, sChia, sDs, sTkTra, sTkLoi, sHh, sKqTra, sSpTn] = await Promise.all([
     lnRest('don_ban_le', [['taoLuc', '>=', dau], ['taoLuc', '<', cuoi]], 10000, () => getDocs(query(collection(db, 'don_ban_le'), where('taoLuc', '>=', dau), where('taoLuc', '<', cuoi), limit(10000)))),
     lnRest('don_hang_san', [['ngayDat', '>=', dau], ['ngayDat', '<', cuoi]], 10000, () => getDocs(query(collection(db, 'don_hang_san'), where('ngayDat', '>=', dau), where('ngayDat', '<', cuoi), limit(10000)))),
     lnRest('phieu_tra_hang', [['taoLuc', '>=', dau], ['taoLuc', '<', cuoi]], 3000, () => getDocs(query(collection(db, 'phieu_tra_hang'), where('taoLuc', '>=', dau), where('taoLuc', '<', cuoi), limit(3000)))),
@@ -8901,9 +8901,11 @@ async function lnTai(thang) {
     lnRest('the_kho', [['loaiGiaoDich', '>=', tkTra], ['loaiGiaoDich', '<', tkTra + '\uf8ff']], 10000, () => getDocs(query(collection(db, 'the_kho'), where('loaiGiaoDich', '>=', tkTra), where('loaiGiaoDich', '<', tkTra + '\uf8ff'), limit(10000)))).catch(e => { console.warn('[LN thẻ kho trả]', e.message); return null; }),
     lnRest('the_kho', [['loaiGiaoDich', '>=', tkLoi], ['loaiGiaoDich', '<', tkLoi + '\uf8ff']], 5000, () => getDocs(query(collection(db, 'the_kho'), where('loaiGiaoDich', '>=', tkLoi), where('loaiGiaoDich', '<', tkLoi + '\uf8ff'), limit(5000)))).catch(e => { console.warn('[LN thẻ kho lỗi]', e.message); return null; }),
     lnRest('hang_hoan', [['luc', '>=', dau], ['luc', '<', hhDen]], 10000, () => getDocs(query(collection(db, 'hang_hoan'), where('luc', '>=', dau), where('luc', '<', hhDen), limit(10000)))).catch(e => { console.warn('[LN hàng hoàn]', e.message); return null; }),
-    lnRestDoc('cau_hinh/ln_tra_' + thang, () => getDoc(doc(db, 'cau_hinh', 'ln_tra_' + thang))).catch(e => { console.warn('[LN kết quả trả hàng]', e.message); return null; })   // v943
-  ].map((p, i) => p.then(x => { moc('truy vấn ' + ['đơn quầy', 'đơn sàn', 'trả hàng', 'hủy', 'nội bộ', 'sổ quỹ', 'cấu hình', 'chia tháng', 'đối soát', 'thẻ kho trả', 'thẻ kho lỗi', 'hàng hoàn', 'kết quả trả hàng'][i] + ' (' + (x?.size ?? '-') + ')'); return x; })));
+    lnRestDoc('cau_hinh/ln_tra_' + thang, () => getDoc(doc(db, 'cau_hinh', 'ln_tra_' + thang))).catch(e => { console.warn('[LN kết quả trả hàng]', e.message); return null; }),   // v943
+    lnRestDoc('cau_hinh/sp_tn_' + thang, () => getDoc(doc(db, 'cau_hinh', 'sp_tn_' + thang))).catch(e => { console.warn('[LN phí Shopee]', e.message); return null; })   // v947
+  ].map((p, i) => p.then(x => { moc('truy vấn ' + ['đơn quầy', 'đơn sàn', 'trả hàng', 'hủy', 'nội bộ', 'sổ quỹ', 'cấu hình', 'chia tháng', 'đối soát', 'thẻ kho trả', 'thẻ kho lỗi', 'hàng hoàn', 'kết quả trả hàng', 'phí Shopee'][i] + ' (' + (x?.size ?? '-') + ')'); return x; })));
   const kqTraMap = sKqTra?.exists?.() ? (sKqTra.data()?.ds || {}) : {};
+  const spTn = lnSpDocTn(sSpTn), spTnDs = spTn?.ds || {};   // v947
   lnCfg = sCfg?.exists?.() ? sCfg.data() : { tinh: {} };
 
   const skuMa = new Map();
@@ -8915,7 +8917,7 @@ async function lnTai(thang) {
   // v934: mọi số liệu ghi cả "tất cả kênh" (kq.ngay / nhom / ma) lẫn từng kênh (kq.K[kênh]) để lọc theo kênh
   const kq = { thang, kenh: {}, K: {}, ngay: {}, nhom: {}, ma: {}, thieuVon: new Map(),
     tra: { tien: 0, von: 0, so: 0 }, huy: { von: 0, so: 0, theo: {}, kho: { ch: 0, san: 0 }, soKho: { ch: 0, san: 0 } }, dnb: { von: 0, so: 0 }, chi: {}, hoan: 0, huyDon: 0, luong: null };
-  const kenh = (k) => kq.kenh[k] || (kq.kenh[k] = { don: 0, dt: 0, von: 0, phi: 0, phiDuKien: 0, tra: 0 });
+  const kenh = (k) => kq.kenh[k] || (kq.kenh[k] = { don: 0, dt: 0, von: 0, phi: 0, phiDuKien: 0, tra: 0, phiAm: 0, shipTB: 0, shipTra: 0, shipCan: 0 });
   const KK = (k) => kq.K[k] || (kq.K[k] = { ngay: {}, nhom: {}, ma: {} });
   const congNgay = (k, d, dt, von, phi) => [kq.ngay, KK(k).ngay].forEach(g => { const o = g[d] || (g[d] = { dt: 0, von: 0, phi: 0 }); o.dt += dt; o.von += von; o.phi += phi; });
   // Ghi 1 dòng hàng vào thống kê nhóm / mã (kèm phí sàn của dòng); trả về giá vốn của dòng
@@ -8966,6 +8968,7 @@ async function lnTai(thang) {
   //    v937: hoàn tiền / trả hàng và phí của đơn hoàn lấy theo Đối soát sàn (theo mã đơn, tính vào tháng khách đặt)
   const dsMap = sDs instanceof Map ? sDs : null;
   kq.dsLoi = dsMap ? '' : (sDs?.loi || 'không tải được'); kq.dsSo = dsMap ? dsMap.size : 0; kq.dsHoan = []; kq.dsThatBai = [];
+  kq.dsShip = []; kq.spMa = []; kq.spTk = { co: 0, thieu: 0, luc: spTn?.luc || null, nguoi: spTn?.nguoi || '' };   // v947
   // v940: số lượng đã nhập lại kho theo thẻ kho — mã đơn -> (mã hàng -> SL). Combo nhập theo hàng thành phần: quy về SL combo (lấy lớn nhất các thành phần)
   const lnKhoaDon = (m) => String(m || '').trim().replace(/^HD[A-Z]{2,5}_/, '');
   const tkNhap = new Map();
@@ -8988,10 +8991,18 @@ async function lnTai(thang) {
     const ds = dsMap ? (dsMap.get(d.id) || dsMap.get(String(d.maDonSan || ''))) : null;
     const phiDS = ds && (ds.loai === 'da' || Number(ds.phi) > 0) ? Math.max(0, Math.round(Number(ds.phi) || 0)) : null;   // đơn chưa thanh toán có thể chưa có phí
     const maGiao = Number(d.trangThaiGiaoMa) || 0;
-    if (maGiao === MA_GIAO.DA_HOAN || maGiao === MA_GIAO.DANG_HOAN || d.trangThaiGiao === 'Đã chuyển hoàn' || d.trangThaiGiao === 'Đang chuyển hoàn') {
+    const laThatBai = maGiao === MA_GIAO.DA_HOAN || maGiao === MA_GIAO.DANG_HOAN || d.trangThaiGiao === 'Đã chuyển hoàn' || d.trangThaiGiao === 'Đang chuyển hoàn';
+    // v947: phí Shopee theo Shopee (cau_hinh/sp_tn_{tháng}) — tách phí sàn / tiếp thị liên kết / phí ship shop chịu
+    const spR = kn === 'shopee' ? (spTnDs[String(d.maDonSan || '').trim()] || spTnDs[lnKhoaDon(d.id)] || null) : null;
+    if (kn === 'shopee' && d.maDonSan && (laThatBai || !(d.trangThaiDatHang === 'Đã hủy' || d.trangThaiGiao === 'Đã hủy' || d.trangThaiHoaDon === 'Đã hủy'))) kq.spMa.push(String(d.maDonSan).trim());
+    const ghiShip = (loai, tien, gocDon, ghi, nguon) => { if (tien > 0) kq.dsShip.push({ k: kn, ma: maHien, loai, tien: Math.round(tien), goc: gocDon, ngay: ng, ghi: ghi || '', nguon }); };
+    if (laThatBai) {
       // Giao thất bại / chuyển hoàn: không tính doanh thu, không vào dòng Hoàn tiền; chỉ trừ phí sàn sàn đã thu theo Đối soát
       kq.hoan++;
-      const phi = phiDS || 0;
+      const tachTB = spR ? lnSpTach(spR, 0, 0, true) : null;   // v947: phí ship giao thất bại theo Shopee
+      const phi = tachTB ? Math.round(tachTB.tong) : (phiDS || 0);
+      if (kn === 'shopee') { if (tachTB) kq.spTk.co++; else kq.spTk.thieu++; }
+      ghiShip('tb', phi, Number(d.tongTien) || 0, tachTB?.ghi || '', tachTB ? 'sp' : ds ? 'ds' : '');
       const hh = hhGtb.get(String(d.maDonSan || '')) || hhGtb.get(lnKhoaDon(d.id)) || hhGtb.get(String(d.maDonSan || '').replace(/\.\d+$/, '')) || null;
       let vonTB = 0, slGiu = 0;
       if (hh) {   // v940: hư bỏ / mất / hàng lỗi chưa sửa xong vẫn tính giá vốn; phần nhập lại kho thì không
@@ -9006,7 +9017,7 @@ async function lnTai(thang) {
         const p = chiaTheo(phi, dg.map(y => y.tt));
         dg.forEach((y, i) => themDong(kn, y.c.maHang, y.c.tenHang, 0, 0, p[i]));
         if (!dg.length) themDong(kn, '', '(Đơn không có dòng hàng)', 0, 0, phi);
-        const k = kenh(kn); k.phi += phi; k.phiThatBai = (k.phiThatBai || 0) + phi;
+        const k = kenh(kn); k.phi += phi; k.phiThatBai = (k.phiThatBai || 0) + phi; k.shipTB += phi;   // v947: phí đơn giao thất bại = phí ship shop chịu
         congNgay(kn, ng, 0, 0, phi);
       }
       return;
@@ -9030,6 +9041,9 @@ async function lnTai(thang) {
     if (phi == null) { phi = phiDuKienCua(d) || 0; duKien = true; }
     const phiTinh = phi;
     if (kqT?.kq === 'san_tru' && kqT.phi != null && kqT.phi !== '') { phi = Math.max(0, Math.round(Number(kqT.phi) || 0)); duKien = false; }   // phí sàn thật sự giữ
+    const tach = spR ? lnSpTach(spR, goc, tra, false) : null;   // v947: có số Shopee thì dùng số Shopee
+    if (tach) { phi = Math.round(tach.tong); duKien = false; }
+    if (kn === 'shopee') { if (tach) kq.spTk.co++; else kq.spTk.thieu++; }
     const den = kqT?.kq === 'san_den_bu' ? Math.max(0, Math.round(Number(kqT.den) || 0)) : 0;
     // Giá vốn: hàng đã nhận về nhập lại kho (số lượng trả trên phiếu trả hàng) thì bỏ; hàng hư / thất lạc / chỉ hoàn tiền giữ giá vốn
     // v934: phí sàn của đơn chia cho từng món theo tiền hàng (đơn trả hết thì theo giá trị dòng gốc)
@@ -9042,6 +9056,8 @@ async function lnTai(thang) {
     if (traGoc > 0 || nhapLai > 0 || kqT) kq.dsHoan.push({ k: kn, ma: maHien, goc, hoan: traGoc, tru: tra, phi, phiTinh, phiNhap: kqT?.phi ?? null, kq: kqT?.kq || '', den,
       nguon: ds ? 'ds' : 'kv', traKho: nhapLai > 0, nhapLai, slGoc: dong.reduce((a, y) => a + y.slGoc, 0), von });
     const k = kenh(kn); k.don++; k.dt += Math.max(goc, dt); k.tra += Math.max(goc, dt) - dt; k.von += von; k.phi += phi; if (duKien) k.phiDuKien++;
+    if (tach) { k.phiAm += tach.am; k.shipTB += tach.tb; k.shipTra += tach.tra; k.shipCan += tach.can;   // v947
+      ghiShip('tb', tach.tb, goc, tach.ghi, 'sp'); ghiShip('tra', tach.tra, goc, tach.ghi, 'sp'); ghiShip('can', tach.can, goc, tach.ghi, 'sp'); }
     if (den) k.denBu = (k.denBu || 0) + den;
     if (traGoc > 0 && (!kqT || kqT.kq === 'dang_xu_ly')) k.traTam = (k.traTam || 0) + tra;
     congNgay(kn, ng, dt + den, von, phi);
@@ -9547,10 +9563,10 @@ async function lnLuuKqTra(thang, cap) {
     body: JSON.stringify({ fields: { ds: lnGtFs(cap), doiLuc: { timestampValue: new Date().toISOString() }, doiBoi: { stringValue: currentUserData?.ten || '' } } }) });
   if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error?.message || ('HTTP ' + r.status)); }
 }
-async function lnTinhLaiNhanh() {
+async function lnTinhLaiNhanh(moHoan) {
   const cu = lnKq, o = document.getElementById('ln-than');
   if (o) o.insertAdjacentHTML('afterbegin', '<div class="info-note" id="ln-dang-lai" style="margin-bottom:8px">Đang tính lại theo kết quả mới...</div>');
-  try { const kq = await lnTai(lnThang); kq.luong = cu?.luong ?? 'dang'; lnKq = kq; lnXemHoan = true; lnVe(); }
+  try { const kq = await lnTai(lnThang); kq.luong = cu?.luong ?? 'dang'; lnKq = kq; if (moHoan !== false) lnXemHoan = true; lnVe(); }
   catch(e) { document.getElementById('ln-dang-lai')?.remove(); showToast('Không tính lại được: ' + e.message, true); }
 }
 const lnDocSo = (v) => { const s = String(v ?? '').replace(/[^\d]/g, ''); return s === '' ? null : Number(s); };
@@ -9680,6 +9696,108 @@ window.lnSpApDung = async function() {
   try { await lnLuuKqTra(kq.thang, cap); document.getElementById('ln-sp-modal').style.display = 'none'; showToast(`Đã cập nhật ${ds.length} đơn theo Shopee`); lnTinhLaiNhanh(); }
   catch(e) { alert('Không lưu được: ' + e.message); if (b) { b.disabled = false; b.textContent = `Áp dụng ${ds.length} đơn`; } }
 };
+// ===== v947: PHÍ SHOPEE THEO SHOPEE (từng đơn) — tách Phí sàn / Phí tiếp thị liên kết / Phí ship shop chịu =====
+// Lưu ở cau_hinh/sp_tn_{tháng đặt} : dsS0, dsS1... = JSON { mã đơn: bản gọn } (chia phần để không quá 1MB), luc, nguoi, so
+// Bản gọn (worker sp-thu-nhap): e = Shopee thực trả sau điều chỉnh · g = tiền hàng · cd/dv/tt = phí cố định / dịch vụ / thanh toán · thue = thuế sàn khấu trừ
+//   am = hoa hồng tiếp thị liên kết · vt = phí ship giao thất bại · vn = phí ship hàng trả về · hr = tiền hoàn trước quyết toán · dcS = điều chỉnh sau quyết toán
+const LN_SHIP = { tb: 'Giao thất bại', tra: 'Trả hàng hoàn tiền', can: 'Lố cân nặng' };
+const LN_RE_CAN = /khối lượng|cân nặng|trọng lượng|kích thước|quá cân/i, LN_RE_TRA = /trả hàng|hoàn tiền/i, LN_RE_MKT = /marketing|tiếp thị|liên kết|affiliate/i;
+let lnXemShip = false;
+window.lnMoShip = () => { lnXemShip = !lnXemShip; lnVe(); };
+function lnSpDocTn(snap) {
+  if (!snap?.exists?.()) return null;
+  const d = snap.data() || {}, ds = {};
+  for (let i = 0; i < 20 && d['dsS' + i] != null; i++) { try { Object.assign(ds, JSON.parse(d['dsS' + i])); } catch(e) { console.warn('[LN Shopee] phần', i, e.message); } }
+  return { ds, luc: d.luc || null, nguoi: d.nguoi || '', so: Object.keys(ds).length };
+}
+function lnSpDc(r) { if (Array.isArray(r?.dc)) return r.dc; try { return r?.dcS ? JSON.parse(r.dcS) : []; } catch(e) { return []; } }
+// Tách tiền Shopee giữ lại của 1 đơn. null = chưa dùng được (đơn chưa xong / thiếu điều chỉnh) -> tính như cũ
+function lnSpTach(r, goc, tra, thatBai) {
+  if (!r || r.e == null) return null;
+  const e = Number(r.e) || 0, dc = lnSpDc(r), fee = (r.cd || 0) + (r.dv || 0) + (r.tt || 0) + (r.thue || 0);
+  const can0 = dc.filter(a => a[0] < 0 && LN_RE_CAN.test(a[1])).reduce((s, a) => s - a[0], 0);
+  const am = (Number(r.am) || 0) + dc.filter(a => a[0] < 0 && LN_RE_MKT.test(a[1])).reduce((s, a) => s - a[0], 0);   // hoa hồng tiếp thị trừ sau quyết toán ("Chương trình Marketing")
+  const traSau = dc.some(a => a[0] < 0 && LN_RE_TRA.test(a[1])), laTra = (r.tr || 0) > 0 || (r.hr || 0) > 0 || (r.vn || 0) > 0 || traSau;
+  const hoanShip = dc.filter(a => a[0] > 0).reduce((s, a) => s + a[0], 0);
+  if (r.lo && (laTra || r.vt)) return null;   // mới có số lô (chưa có điều chỉnh) — chờ lấy từng đơn
+  if (thatBai || (r.vt > 0 && e <= 0)) {   // giao thất bại: Shopee trừ phí ship (đã trừ phần Shopee trả lại)
+    if (e <= 0) return { tong: -e, tb: -e, am: 0, tra: 0, can: 0, phi: 0, ghi: hoanShip ? `Shopee trả lại ${fmt(hoanShip)}` : '' };
+    return null;
+  }
+  if (laTra && e <= 0) {   // hoàn tiền toàn bộ: shop chịu phí ship (giao đi khi Shopee thu lại hỗ trợ, và / hoặc ship hàng trả về) + hoa hồng tiếp thị nếu có
+    const a = Math.min(am, -e), ship = -e - a;
+    const ghi = [r.vn ? `ship hàng trả về ${fmt(r.vn)}` : '', traSau && r.vd ? `ship giao đi ${fmt(r.vd)} (Shopee thu lại hỗ trợ)` : '', hoanShip ? `Shopee trả lại ${fmt(hoanShip)}` : ''].filter(Boolean).join(' · ');
+    return { tong: -e, am: a, tra: ship, tb: 0, can: 0, phi: 0, ghi };
+  }
+  if (e <= 0) return null;
+  let tong = traSau ? goc - tra - e : (r.g || goc) - (r.hr || 0) - e;
+  if (!(tong >= 0)) tong = fee + am + can0;
+  const a = Math.min(am, tong), c = Math.min(can0, tong - a);
+  return { tong, am: a, can: c, tra: 0, tb: 0, phi: tong - a - c, ghi: c ? dc.filter(x => x[0] < 0 && LN_RE_CAN.test(x[1])).map(x => x[1]).join(' · ') : '' };
+}
+// Danh sách đơn shop chịu phí ship (theo loại)
+window.lnDsShip = function(loai) {
+  const kq = lnKq; if (!kq) return;
+  const loc = (x) => x.loai === loai && (lnKenhLoc === 'tat' || x.k === lnKenhLoc);
+  const ds = (kq.dsShip || []).filter(loc).sort((a, b) => b.tien - a.tien), tong = ds.reduce((s, x) => s + x.tien, 0);
+  const th = (t, r) => `<th style="padding:4px;text-align:${r ? 'right' : 'left'};font-weight:600">${t}</th>`;
+  const tdx = (t, r, them = '') => `<td style="padding:4px;text-align:${r ? 'right' : 'left'};${them}">${t}</td>`;
+  const nguon = (x) => x.nguon === 'sp' ? 'theo Shopee' : x.nguon === 'ds' ? 'theo Đối soát' : 'theo hóa đơn';
+  ddbMoKhung('ln-ship-modal', `Phí ship shop chịu · ${LN_SHIP[loai]}`, `${ds.length} đơn · ${lnS(tong)}${lnKenhLoc !== 'tat' ? ' · ' + escHtml(lnTenKenh(lnKenhLoc)) : ''}`,
+    ds.length ? `<div style="overflow-x:auto;max-height:60vh;overflow-y:auto"><table style="width:100%;border-collapse:collapse;font-size:12.5px">
+      <tr style="color:var(--text2)">${th('Kênh')}${th('Mã đơn')}${th('Ngày đặt')}${th('Tiền hàng', 1)}${th('Phí ship', 1)}${th('Ghi chú')}</tr>
+      ${ds.map(x => `<tr style="border-top:1px solid var(--border)">${tdx(escHtml(LN_KENH_NGAN[x.k] || lnTenKenh(x.k)), 0, 'white-space:nowrap')}${tdx(escHtml(x.ma), 0, 'white-space:nowrap')}${tdx(x.ngay ? x.ngay.slice(8) + '/' + x.ngay.slice(5, 7) : '', 0, 'white-space:nowrap')}${tdx(lnS(x.goc), 1, 'color:var(--text2);white-space:nowrap')}${tdx(lnS(x.tien), 1, 'font-weight:700;white-space:nowrap')}${tdx(`<span style="font-size:11.5px;color:var(--text2)">${escHtml(x.ghi || '')}${x.ghi ? ' · ' : ''}${nguon(x)}</span>`)}</tr>`).join('')}
+    </table></div>
+    <div class="info-note" style="font-size:12px;margin-top:8px">${loai === 'tb' ? 'Giao thất bại: sàn trừ phí ship 2 chiều của đơn khách không nhận. Không tính doanh thu đơn này.' : loai === 'tra' ? 'Trả hàng hoàn tiền: khi đơn bị hoàn tiền toàn bộ, Shopee thu lại phần hỗ trợ ship giao đi và / hoặc tính phí ship hàng trả về cho shop (đã trừ phần Shopee trả lại).' : 'Lố cân nặng: sàn thu thêm phí ship vì cân nặng / kích thước thực tế lớn hơn khai báo.'}</div>`
+    : `<p class="info-note">Tháng này không có đơn nào${loai === 'can' ? ' bị thu phí lố cân nặng' : ''}.</p>`,
+    `<button class="btn-outline" style="flex:1" onclick="document.getElementById('ln-ship-modal').style.display='none'">Đóng</button>`);
+};
+async function lnLuuSpTn(thang, ds) {
+  const chuoi = JSON.stringify(ds), phan = [], co = 900000;
+  const ma = Object.keys(ds); let cur = {}, len = 2;
+  ma.forEach(m => { const t = JSON.stringify(ds[m]).length + m.length + 4; if (len + t > co && Object.keys(cur).length) { phan.push(cur); cur = {}; len = 2; } cur[m] = ds[m]; len += t; });
+  if (Object.keys(cur).length || !phan.length) phan.push(cur);
+  if (phan.length > 18) throw new Error('Dữ liệu quá lớn (' + Math.round(chuoi.length / 1000) + ' KB)');
+  const fields = { luc: { timestampValue: new Date().toISOString() }, nguoi: { stringValue: currentUserData?.ten || '' }, so: { integerValue: String(ma.length) } };
+  phan.forEach((p, i) => { fields['dsS' + i] = { stringValue: JSON.stringify(p) }; });
+  const tok = await currentUser.getIdToken();
+  const r = await fetch(`${LN_FS}/cau_hinh/sp_tn_${thang}`, { method: 'PATCH', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ fields }) });   // ghi đè cả tài liệu
+  if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error?.message || ('HTTP ' + r.status)); }
+}
+// Lấy lại thu nhập + phí từng đơn Shopee của tháng: lô 300 đơn -> xem ví Shopee tìm đơn có điều chỉnh sau quyết toán -> lấy từng đơn có trả hàng / giao thất bại / điều chỉnh
+window.lnCapNhatSp = async function() {
+  const kq = lnKq; if (!kq) return;
+  const ma = [...new Set(kq.spMa || [])];
+  if (!ma.length) { showToast('Tháng này không có đơn Shopee', true); return; }
+  const dong = `<button class="btn-outline" style="flex:1" onclick="document.getElementById('ln-sptn-modal').style.display='none'">Đóng</button>`;
+  ddbMoKhung('ln-sptn-modal', 'Cập nhật phí từ Shopee', `${ma.length} đơn · tháng ${kq.thang.split('-').reverse().join('/')}`, '<div class="loading" id="ln-sptn-tt">Đang hỏi Shopee...</div>', dong);
+  const tt = (s) => { const o = document.getElementById('ln-sptn-tt'); if (o) o.textContent = s; };
+  try {
+    const rec = {}, loi = {};
+    const goi = async (m, them = {}) => { if (!m.length) return; const r = await goiWorkerAdmin('sp-thu-nhap', { ma: m, ...them }); if (!r.success) throw new Error(r.error || 'Lỗi'); Object.assign(rec, r.kq || {}); Object.assign(loi, r.loi || {}); (r.con || []).forEach(x => loi[x] = 'chưa lấy'); };
+    for (let i = 0; i < ma.length; i += 600) { await Promise.all([0, 300].map(o => goi(ma.slice(i + o, i + o + 300)))); tt(`Đã lấy ${Math.min(ma.length, i + 600)}/${ma.length} đơn...`); }
+    const [y, m] = kq.thang.split('-').map(Number), tu = new Date(y, m - 1, 1).getTime(), den = Math.min(Date.now(), new Date(y, m, 1).getTime() + 60 * 86400000);
+    const coDc = new Set(); let soGd = 0; const tuan = []; for (let t = tu; t < den; t += 7 * 86400000) tuan.push([t, Math.min(den, t + 7 * 86400000)]);
+    for (let i = 0; i < tuan.length; i += 4) {
+      const rs = await Promise.all(tuan.slice(i, i + 4).map(([a, b]) => goiWorkerAdmin('sp-vi', { tu: new Date(a).toISOString(), den: new Date(b).toISOString() })));
+      rs.forEach(r => { if (!r.success) throw new Error('Ví Shopee: ' + (r.error || 'lỗi'));
+        (r.ds || []).forEach(x => { soGd++; if (/^(ESCROW_VERIFIED_ADD|FAST_ESCROW_|WITHDRAWAL_)/.test(x.transaction_type || '')) return;
+          const sn = x.order_sn || ((String(x.reason || '') + ' ' + String(x.description || '')).match(/\b(2\d{5}[A-Z0-9]{8})\b/) || [])[1]; if (sn) coDc.add(sn); }); });
+      tt(`Đã xem ${soGd} giao dịch ví Shopee...`);
+    }
+    const can = Object.entries(rec).filter(([sn, r]) => r.tr || r.hr || r.vn || r.vt || coDc.has(sn)).map(([sn]) => sn);
+    for (let i = 0; i < can.length; i += 105) { await Promise.all([0, 35, 70].map(o => goi(can.slice(i + o, i + o + 35), { don: true }))); tt(`Đơn có trả hàng / giao thất bại / điều chỉnh: ${Math.min(can.length, i + 105)}/${can.length}...`); }
+    const gon = {}; Object.entries(rec).forEach(([sn, r]) => { const x = { ...r }; if (x.dc) { x.dcS = JSON.stringify(x.dc); delete x.dc; } gon[sn] = x; });
+    tt('Đang lưu...');
+    await lnLuuSpTn(kq.thang, gon);
+    const nLoi = Object.keys(loi).filter(k => !rec[k] || (rec[k].lo && can.includes(k))).length;
+    document.getElementById('ln-sptn-modal').style.display = 'none';
+    showToast(`Đã cập nhật ${Object.keys(gon).length} đơn Shopee${nLoi ? ` · ${nLoi} đơn chưa lấy được` : ''}`, !!nLoi);
+    lnXemShip = true; lnTinhLaiNhanh(false);
+  } catch(e) {
+    ddbMoKhung('ln-sptn-modal', 'Cập nhật phí từ Shopee', '', `<p class="info-note" style="color:#B91C1C">Không lấy được: ${escHtml(loiDeHieu(e.message))}</p>`, dong);
+  }
+};
 function lnHtmlHoan(kq, dt) {
   const loc = (x) => lnKenhLoc === 'tat' || x.k === lnKenhLoc;
   const ds = (kq.dsHoan || []).filter(loc).sort((a, b) => b.hoan - a.hoan), tb = (kq.dsThatBai || []).filter(loc).sort((a, b) => b.phi - a.phi);
@@ -9699,9 +9817,9 @@ function lnHtmlHoan(kq, dt) {
         ${tdx(`<select onchange="lnDatKqTra('${maJs}',this.value)" style="font-size:11.5px;padding:2px 4px;border-radius:6px;border:1px solid ${tam ? '#FCD34D' : x.kq === 'thang_kn' ? '#86EFAC' : 'var(--border)'};background:${tam ? '#FFFBEB' : x.kq === 'thang_kn' ? '#F0FDF4' : '#fff'}">${Object.entries(LN_KQ).map(([k2, t2]) => `<option value="${k2}"${(x.kq || 'dang_xu_ly') === k2 ? ' selected' : ''}>${t2}</option>`).join('')}</select>${x.den ? `<div style="font-size:10.5px;color:#15803D">+đền ${lnS(x.den)}</div>` : ''}`)}
         ${tdx(`<span style="font-size:11px;color:var(--text2)">${x.kq === 'thang_kn' ? 'không trừ hoàn' : !(x.hoan > 0) ? 'chưa thấy hoàn tiền' : x.hoan < x.goc ? 'một phần' : 'toàn bộ'}${x.nguon === 'kv' ? ' · chưa có đối soát' : ''}${x.traKho ? (x.nhapLai >= x.slGoc ? ' · <b style="color:#15803D">đã nhập lại kho</b>' : ` · <b style="color:#15803D">đã nhập lại kho ${x.nhapLai}/${x.slGoc}</b>`) : ''}</span>`)}</tr>`; }).join('')}
     </table></div>` : '<p class="info-note">Không có đơn nào.</p>'}
-    <div style="font-size:13px;font-weight:700;margin:10px 0 4px">Giao thất bại / chuyển hoàn (${tb.length}) — không tính doanh thu · phí sàn đã thu ${lnS(tong(tb, 'phi'))}${tong(tb, 'von') ? ` · giá vốn hàng hư / lỗi / mất ${lnS(tong(tb, 'von'))}` : ''}</div>
+    <div style="font-size:13px;font-weight:700;margin:10px 0 4px">Giao thất bại / chuyển hoàn (${tb.length}) — không tính doanh thu · phí ship shop chịu ${lnS(tong(tb, 'phi'))}${tong(tb, 'von') ? ` · giá vốn hàng hư / lỗi / mất ${lnS(tong(tb, 'von'))}` : ''}</div>
     ${tb.length ? `<div style="overflow-x:auto;max-height:240px;overflow-y:auto"><table style="width:100%;border-collapse:collapse;font-size:12px">
-      <tr style="color:var(--text2)">${th('Kênh')}${th('Mã đơn')}${th('Tiền hàng', 1)}${th('Phí sàn đã thu', 1)}${th('Giá vốn', 1)}</tr>
+      <tr style="color:var(--text2)">${th('Kênh')}${th('Mã đơn')}${th('Tiền hàng', 1)}${th('Phí ship shop chịu', 1)}${th('Giá vốn', 1)}</tr>
       ${tb.map(x => `<tr style="border-top:1px solid var(--border)">${tdx(escHtml(ten(x.k)))}${tdx(escHtml(x.ma))}${tdx(lnS(x.goc), 1, 'color:var(--text2)')}${tdx(x.phi ? lnS(x.phi) : (x.coDS ? '0' : '<span style="color:var(--text2)">chưa đối soát</span>'), 1)}${tdx(x.von ? `${lnS(x.von)} <span style="font-size:10.5px;color:var(--text2)">(${x.slGiu} món hư / lỗi / mất)</span>` : `<span style="color:var(--text2)">${x.daNhan ? '0' : '—'}</span>`, 1)}</tr>`).join('')}
     </table></div>` : '<p class="info-note">Không có đơn nào.</p>'}
     <div style="font-size:11.5px;color:var(--text2);margin-top:6px">Giá vốn: hàng khách trả đã nhập lại kho (thẻ kho "Nhập hàng khách trả (sàn)" theo mã đơn, hoặc phiếu trả hàng) thì bỏ giá vốn đúng số lượng đã nhập lại; hàng lỗi chưa xử lý, hư bỏ, thất lạc hoặc chỉ hoàn tiền giữ giá vốn. Giao thất bại chỉ tính giá vốn phần hư bỏ / mất / hàng lỗi chưa sửa xong.</div>
@@ -9714,12 +9832,12 @@ function lnVe() {
   const kk = lnTinhKhoan(kq); lnKhoanDs = kk.ds;
   const ngoai = Object.keys(kq.kenh).filter(k => !LN_KENH_ID.includes(k) && (kq.kenh[k].don || kq.kenh[k].dt));
   const cot = [...LN_KENH_ID, ...ngoai].map(k => {
-    const x = { denBu: 0, traTam: 0, ...(kq.kenh[k] || { don: 0, dt: 0, von: 0, phi: 0, phiDuKien: 0, tra: 0 }) };
+    const x = { denBu: 0, traTam: 0, phiAm: 0, shipTB: 0, shipTra: 0, shipCan: 0, ...(kq.kenh[k] || { don: 0, dt: 0, von: 0, phi: 0, phiDuKien: 0, tra: 0 }) };
     const thuan = x.dt - x.tra, rieng = kk.rieng[k] || 0, huy = kk.huy?.[k] || 0;   // v946: rieng = chi phí vận hành, huy = xuất hủy
-    return { k, ten: lnTenKenh(k), ...x, thuan, rieng, huy, laiBan: thuan - x.von - x.phi + x.denBu, lai: thuan - x.von - x.phi + x.denBu - rieng - huy };   // v943: cộng tiền sàn đền bù
+    return { k, ten: lnTenKenh(k), ...x, ship: x.shipTB + x.shipTra + x.shipCan, thuan, rieng, huy, laiBan: thuan - x.von - x.phi + x.denBu, lai: thuan - x.von - x.phi + x.denBu - rieng - huy };   // v943: cộng tiền sàn đền bù
   });
-  const T = cot.reduce((a, c) => { ['don', 'dt', 'tra', 'von', 'phi', 'phiDuKien', 'thuan', 'rieng', 'huy', 'laiBan', 'lai', 'denBu', 'traTam'].forEach(f => { a[f] += c[f] || 0; }); return a; },
-    { don: 0, dt: 0, tra: 0, von: 0, phi: 0, phiDuKien: 0, thuan: 0, rieng: 0, huy: 0, laiBan: 0, lai: 0, denBu: 0, traTam: 0 });
+  const T = cot.reduce((a, c) => { ['don', 'dt', 'tra', 'von', 'phi', 'phiDuKien', 'thuan', 'rieng', 'huy', 'laiBan', 'lai', 'denBu', 'traTam', 'phiAm', 'shipTB', 'shipTra', 'shipCan', 'ship'].forEach(f => { a[f] += c[f] || 0; }); return a; },
+    { don: 0, dt: 0, tra: 0, von: 0, phi: 0, phiDuKien: 0, thuan: 0, rieng: 0, huy: 0, laiBan: 0, lai: 0, denBu: 0, traTam: 0, phiAm: 0, shipTB: 0, shipTra: 0, shipCan: 0, ship: 0 });
   const laiRong = T.lai - kk.chung;
   const luongDang = kq.luong === 'dang', luongLoi = kq.luong?.loi;
   const dangChu = '<span style="color:var(--text2);font-weight:600">đang tính...</span>';   // v937: chưa có lương thì chưa hiện lãi ròng
@@ -9747,7 +9865,11 @@ function lnVe() {
       ${hang(`<a href="javascript:void 0" onclick="lnMoHoan()" style="color:inherit;text-decoration:underline dotted">${dt ? 'Hoàn / trả hàng' : 'Hoàn tiền / trả hàng'}</a> ${lnXemHoan ? '▾' : '▸'}`, c => tru(c.tra) + (c.traTam ? `<div style="font-size:10.5px;color:#B45309">tạm ${lnS(-c.traTam)}</div>` : ''), { lui: true })}
       ${T.denBu ? hang('Sàn đền bù', c => c.denBu ? `<span style="color:#15803D">+${lnS(c.denBu)}</span>` : '<span style="color:var(--text2)">—</span>', { lui: true }) : ''}
       ${hang('Giá vốn', c => tru(c.von), { lui: true })}
-      ${hang('Phí sàn', c => tru(c.phi), { lui: true })}
+      ${hang('Phí sàn', c => tru(c.phi - (c.phiAm || 0) - (c.ship || 0)), { lui: true })}
+      ${hang('Phí tiếp thị liên kết', c => tru(c.phiAm), { lui: true })}
+      ${hang(`<a href="javascript:void 0" onclick="lnMoShip()" style="color:inherit;text-decoration:underline dotted">Phí ship shop chịu</a> ${lnXemShip ? '▾' : '▸'}`, c => tru(c.ship), { lui: true })}
+      ${lnXemShip ? Object.entries(LN_SHIP).map(([l, ten]) => { const f = { tb: 'shipTB', tra: 'shipTra', can: 'shipCan' }[l], n = (kq.dsShip || []).filter(x => x.loai === l).length;
+          return `<tr style="font-size:${dt ? 11 : 12}px;color:var(--text2)"><td style="padding:${dt ? '3px 3px 3px 12px' : '3px 4px 3px 18px'};text-align:left">· <a href="javascript:void 0" onclick="lnDsShip('${l}')" style="color:inherit;text-decoration:underline dotted">${ten}</a> (${n})</td>${cot.map(c => td(c.k, c[f] ? lnS(-c[f]) : '—')).join('')}${td('tat', T[f] ? lnS(-T[f]) : '—')}</tr>`; }).join('') : ''}
       ${hang(`<a href="javascript:void 0" onclick="lnMoVH()" style="color:inherit;text-decoration:underline dotted">Chi phí vận hành</a> ${lnXemVH ? '▾' : '▸'}`, c => tru(c.rieng), { lui: true })}
       ${lnXemVH ? Object.entries(kk.nhomVH || {}).map(([ten, g]) => ({ ten, g, t: Object.values(g).reduce((a, v) => a + v, 0) })).filter(x => Math.round(x.t)).sort((a, b) => b.t - a.t)
           .map(x => `<tr style="font-size:${dt ? 11 : 12}px;color:var(--text2)"><td style="padding:${dt ? '3px 3px 3px 12px' : '3px 4px 3px 18px'};text-align:left">· ${escHtml(x.ten)}</td>${cot.map(c => td(c.k, x.g[c.k] ? lnS(-x.g[c.k]) : '—')).join('')}${td('tat', lnS(-x.t))}</tr>`).join('')
@@ -9761,11 +9883,14 @@ function lnVe() {
       <tr style="border-top:1px solid var(--border)"><td style="padding:6px 4px;color:var(--text2)" colspan="${cot.length + 1}"><a href="javascript:void 0" onclick="lnSuaGocVay()" style="color:inherit;text-decoration:underline dotted">Trả gốc vay trong tháng</a> <span style="font-size:11px">(${gocVay.tay ? 'nhập tay' : 'theo tab Khoản vay'} · không trừ vào lãi ròng)</span></td>${td('tat', tru(gocVay.tien))}</tr>
       <tr style="border-top:1px solid var(--text);font-weight:800;font-size:${dt ? 13.5 : 15}px"><td style="padding:8px 4px" colspan="${cot.length + 1}">CÒN LẠI SAU TRẢ NỢ</td>${td('tat', luongDang ? dangChu : `<span style="color:${mau(conLai)}">${lnS(conLai)}</span>`)}</tr>
     </table></div>
+    ${(() => { const s2 = kq.spTk || {}, n = (s2.co || 0) + (s2.thieu || 0); return n ? `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px;margin-top:6px;padding:6px 8px;background:#FFF7ED;border:1px solid #FED7AA;border-radius:8px">
+      <span style="flex:1;min-width:200px">Phí Shopee lấy thẳng từ Shopee: <b>${fmt(s2.co || 0)}/${fmt(n)}</b> đơn${s2.luc ? ` · cập nhật ${htGio(s2.luc)}` : ' · chưa cập nhật'}${s2.thieu ? ` · <span style="color:#B45309">${fmt(s2.thieu)} đơn còn tính theo hệ thống bán hàng</span>` : ''}</span>
+      <button class="btn-xs" style="border-color:#EE4D2D;color:#EE4D2D;font-weight:600" onclick="lnCapNhatSp()">Cập nhật từ Shopee</button></div>` : ''; })()}
     ${lnXemHoan ? lnHtmlHoan(kq, dt) : ''}
     ${kq.dsLoi ? `<div style="font-size:12px;color:#B45309;margin-top:6px">⚠️ Không tải được Đối soát sàn (${escHtml(kq.dsLoi)}) — hoàn tiền đang theo phiếu trả hàng KiotViet, phí theo hóa đơn.</div>` : ''}
     <div style="font-size:12px;color:var(--text2);margin-top:6px;line-height:1.5">Lãi của kênh = doanh thu − hoàn tiền / trả hàng + sàn đền bù − giá vốn − phí sàn − chi phí vận hành − xuất hủy của kênh (bấm Chi phí vận hành để xem từng khoản). Hoàn tiền tính theo Kết quả từng đơn trả hàng; đơn chưa có kết quả trừ tạm. Lãi ròng = tổng lãi các kênh − chi phí chung.
-      Bấm tên kênh để xem Theo ngày, Nhóm hàng, Mã hàng của kênh đó. Hoàn tiền và phí đơn hoàn của sàn lấy theo Đối soát (bấm dòng Hoàn tiền để xem từng đơn).
-      ${(() => { const pt = cot.reduce((a, c) => a + (c.phiThatBai || 0), 0), n = (kq.dsThatBai || []).filter(x => x.phi).length; return pt ? `Phí sàn gồm ${lnS(pt)} phí của ${n} đơn giao thất bại.` : ''; })()}${T.phiDuKien ? ` <span style="color:#D97706">${T.phiDuKien} đơn sàn dùng phí dự kiến.</span>` : ''}${kq.hoan || kq.huyDon ? ` Không tính ${kq.huyDon} đơn sàn hủy, ${kq.hoan} đơn chuyển hoàn.` : ''}</div>`;
+      Bấm tên kênh để xem Theo ngày, Nhóm hàng, Mã hàng của kênh đó. Hoàn tiền của sàn lấy theo Đối soát (bấm dòng Hoàn tiền để xem từng đơn); phí Shopee lấy thẳng từ Shopee khi đã cập nhật.
+      Phí ship shop chịu = phí ship sàn trừ shop ở đơn giao thất bại, đơn hoàn tiền, đơn lố cân nặng (bấm để xem từng đơn). TikTok / Lazada chưa kết nối sàn: phí tiếp thị liên kết và phí ship đơn trả hàng còn nằm trong Phí sàn.${T.phiDuKien ? ` <span style="color:#D97706">${T.phiDuKien} đơn sàn dùng phí dự kiến.</span>` : ''}${kq.hoan || kq.huyDon ? ` Không tính ${kq.huyDon} đơn sàn hủy, ${kq.hoan} đơn chuyển hoàn.` : ''}</div>`;
 
   // 2. Theo ngày / nhóm / mã — lọc theo kênh đang chọn
   const D = lnKenhLoc === 'tat' ? kq : (kq.K[lnKenhLoc] || { ngay: {}, nhom: {}, ma: {} });
@@ -36318,7 +36443,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v946</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v947</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -36376,7 +36501,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v946</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v947</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -36426,7 +36551,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v946</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v947</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -36443,7 +36568,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v946</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v947</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
