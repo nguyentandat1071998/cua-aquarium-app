@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 955;
+  const APP_VERSION = 956;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -25443,7 +25443,7 @@ const DANH_SACH_MODULE = [
     { key: 'sq_suangay', ten: 'Chỉnh ngày giờ phiếu thu-chi' }
   ]},
   { key: 'checklist', ten: 'Checklist', con: [] },
-  { key: 'vs_nhac', ten: 'Kiểm tra vệ sinh: ghi nhắc nhở khi dơ (chụp ảnh) — đủ 3 lần trong tháng thì nhân viên mất thưởng vệ sinh', con: [] },
+  { key: 'vs_nhac', ten: 'Kiểm tra vệ sinh: ghi nhắc nhở khi dơ (chụp ảnh) — mỗi lần trừ 1 sao thưởng vệ sinh của nhân viên', con: [] },
   { key: 'hanghoa', ten: 'Tồn kho', con: [
     { key: 'hh_kho_ch', ten: 'Xem kho Cửa hàng (tồn, giá bán)' },
     { key: 'hh_kho_san', ten: 'Xem Kho Online (tồn, đang đặt)' },
@@ -32543,7 +32543,11 @@ setTimeout(function gxVong() { tuDongBoGiaoXong().catch(() => {}); setTimeout(gx
 
 // ===== v954: KIỂM TRA VỆ SINH — nhắc nhở khi dơ (có ảnh), đủ 3 lần trong tháng thì mất thưởng vệ sinh =====
 // Lưu trong khau_tru (loai 'nhac_ve_sinh', soTien 0) qua máy chủ (vs-nhac: Admin hoặc quyền vs_nhac) — nhân viên tự xem được lần bị nhắc của mình.
-// Công thức "Thưởng vệ sinh" (Thiết lập bảng lương) tính theo chỉ số so_nhac_vs: 500.000đ nếu số lần bị nhắc < 3.
+// Công thức "Thưởng vệ sinh" (Thiết lập bảng lương) tính theo chỉ số so_nhac_vs, cách tính "Theo sao": mỗi lần bị nhắc trừ 1 sao (v956).
+function vsnThangSao() {   // thang sao của công thức thưởng vệ sinh (nếu đã nạp)
+  const q = (QUY_TAC_THUONG || []).find(x => x.bat !== false && x.coSo === 'so_nhac_vs' && x.cachTinh === 'theo_sao');
+  return q ? qtMucSao(q) : null;
+}
 const vsnQuyen = () => currentUserData?.role === 'admin' || coQuyen('vs_nhac');
 let vsnDl = null, vsnAnh = [];
 function vsnNut(style = '') { return vsnQuyen() ? `<button class="btn-outline" style="flex:none;width:auto;margin:0;padding:6px 12px;font-size:13px;${style}" onclick="vsnMo()">🧹 Nhắc vệ sinh</button>` : ''; }
@@ -32579,11 +32583,11 @@ function vsnTheHtml(x, coHuy) {
 window.vsnMo = async function() {
   if (!vsnQuyen()) return;
   vsnAnh = [];
-  ddbMoKhung('vsn-modal', '🧹 Nhắc vệ sinh', 'Kiểm tra thấy dơ thì ghi 1 lần nhắc — đủ 3 lần trong tháng: thưởng vệ sinh 0đ', '<div class="loading">Đang tải...</div>',
+  ddbMoKhung('vsn-modal', '🧹 Nhắc vệ sinh', 'Kiểm tra thấy dơ thì ghi 1 lần nhắc — mỗi lần trừ 1 sao thưởng vệ sinh', '<div class="loading">Đang tải...</div>',
     `<button class="btn-outline" style="flex:1" onclick="document.getElementById('vsn-modal').style.display='none'">Đóng</button>`);
   ddbCanhGiua?.('vsn-modal');
   try {
-    const r = await goiWorkerAdmin('vs-nhac', { lam: 'ds' });
+    const [r] = await Promise.all([goiWorkerAdmin('vs-nhac', { lam: 'ds' }), (QUY_TAC_THUONG || []).length ? null : napQuyTacThuong().catch(() => null)]);
     if (!r.success) throw new Error(r.error || 'Lỗi');
     vsnDl = r; vsnVe();
   } catch(e) { ddbMoKhung('vsn-modal', '🧹 Nhắc vệ sinh', '', `<p class="info-note" style="color:#B91C1C">Không tải được: ${escHtml(loiDeHieu(e.message))}</p>`, `<button class="btn-outline" style="flex:1" onclick="document.getElementById('vsn-modal').style.display='none'">Đóng</button>`); }
@@ -32594,11 +32598,13 @@ function vsnVe() {
   const tenVT = (id) => (allVaiTro || []).find(v => v.id === id)?.ten || '';
   const nv = [...r.nv].sort((a, b) => (/bán hàng/i.test(tenVT(b.vaiTroId)) - /bán hàng/i.test(tenVT(a.vaiTroId))) || a.ten.localeCompare(b.ten, 'vi'));
   const chon = document.getElementById('vsn-nv')?.value || '', lyDo = document.getElementById('vsn-lydo')?.value || '';
-  ddbMoKhung('vsn-modal', '🧹 Nhắc vệ sinh', `Tháng ${String(r.thang || '').split('-').reverse().join('/')} · đủ 3 lần nhắc: thưởng vệ sinh 0đ`, `
+  const thang = vsnThangSao();
+  ddbMoKhung('vsn-modal', '🧹 Nhắc vệ sinh', `Tháng ${String(r.thang || '').split('-').reverse().join('/')} · mỗi lần nhắc trừ 1 sao`, `
+    ${thang ? `<div style="font-size:11.5px;line-height:1.9;margin:-4px 0 8px">${qtThangSaoHtml(thang, 0)}</div>` : ''}
     <label style="display:block;font-size:12.5px;font-weight:600">Nhân viên bị nhắc</label>
     <select id="vsn-nv" style="width:100%;margin-top:4px">
       <option value="">— Chọn nhân viên —</option>
-      ${nv.map(u => `<option value="${escHtml(u.uid)}" ${u.uid === chon ? 'selected' : ''}>${escHtml(u.ten)}${tenVT(u.vaiTroId) ? ' · ' + escHtml(tenVT(u.vaiTroId)) : ''} — đã nhắc ${dem[u.uid] || 0}/3</option>`).join('')}
+      ${nv.map(u => `<option value="${escHtml(u.uid)}" ${u.uid === chon ? 'selected' : ''}>${escHtml(u.ten)}${tenVT(u.vaiTroId) ? ' · ' + escHtml(tenVT(u.vaiTroId)) : ''} — ${'★'.repeat(qtSao(dem[u.uid] || 0))}${'☆'.repeat(5 - qtSao(dem[u.uid] || 0))} (nhắc ${dem[u.uid] || 0} lần)</option>`).join('')}
     </select>
     <label style="display:block;font-size:12.5px;font-weight:600;margin-top:10px">Ảnh chỗ dơ (bắt buộc)</label>
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">
@@ -32630,7 +32636,8 @@ window.vsnLuu = async function() {
     if (!r.success) throw new Error(r.error || 'Lỗi');
     const ten = (vsnDl?.nv || []).find(u => u.uid === uid)?.ten || '';
     vsnAnh.forEach(a => a.xem && URL.revokeObjectURL(a.xem)); vsnAnh = [];
-    showToast(r.soLan >= 3 ? `Đã nhắc ${ten} lần ${r.soLan} — tháng này mất thưởng vệ sinh` : `Đã nhắc ${ten} lần ${r.soLan}/3`, r.soLan >= 3);
+    const sao = qtSao(r.soLan), th = vsnThangSao();
+    showToast(`Đã nhắc ${ten} lần ${r.soLan} — còn ${sao}★${th ? ' (' + qtTienGon(th[sao - 1]) + ')' : ''}`, sao <= 2);
     const d2 = await goiWorkerAdmin('vs-nhac', { lam: 'ds' }); if (d2.success) vsnDl = d2;
     const o = document.getElementById('vsn-nv'); if (o) o.value = '';
     const l = document.getElementById('vsn-lydo'); if (l) l.value = '';
@@ -32654,8 +32661,8 @@ function vsnKhoi(ds) {
   if (!(ds || []).length && !quyen) return '';
   return `<div class="admin-block" style="margin-top:12px">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px">
-      <h3 style="margin:0">Nhắc vệ sinh${ds.length ? ` (${ds.length}/3)` : ''}</h3>${vsnNut()}</div>
-    <p class="info-note" style="margin:0 0 6px">Kiểm tra ngẫu nhiên, thấy dơ thì nhắc 1 lần (có ảnh). Đủ 3 lần trong tháng thì thưởng vệ sinh 0đ.${ds.length >= 3 ? ' <b style="color:var(--red)">Tháng này đã đủ 3 lần.</b>' : ''}</p>
+      <h3 style="margin:0;display:flex;align-items:center;gap:8px">Nhắc vệ sinh ${qtSaoIcon(qtSao(ds.length), 15)}</h3>${vsnNut()}</div>
+    <p class="info-note" style="margin:0 0 6px">Kiểm tra ngẫu nhiên, thấy dơ thì nhắc 1 lần (có ảnh). Mỗi lần nhắc trừ 1 sao thưởng vệ sinh${ds.length ? ` — tháng này nhắc ${ds.length} lần, còn <b>${qtSao(ds.length)} sao</b>` : ''}.</p>
     ${ds.length ? ds.slice().sort((a, b) => String(b.luc || b.ngay).localeCompare(String(a.luc || a.ngay))).map(x => vsnTheHtml(x, currentUserData?.role === 'admin')).join('') : '<p class="info-note" style="margin:0">Chưa bị nhắc lần nào trong tháng.</p>'}
   </div>`;
 }
@@ -33707,11 +33714,13 @@ function veBangLuong(dl) {
         <div style="display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px solid var(--border)">
           <div style="min-width:0">
             <div style="font-weight:600;font-size:13px">${escHtml(c.ten)}</div>
+            ${c.mucSao && !c.khongCo ? `<div style="font-size:12px;color:var(--text2);display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:2px 0">${qtSaoIcon(c.sao, 15)} <span><b>${c.sao} sao</b> · ${escHtml(c.nhanCoSo.replace(/\s*—.*$/, ''))}: <b>${fmt(c.coSo)}</b> ${escHtml(c.donVi)}</span></div>
+              <div style="font-size:11.5px;line-height:1.9">${qtThangSaoHtml(c.mucSao, c.sao)}</div>` : `
             <div style="font-size:11.5px;color:var(--text2)">${c.khongCo ? escHtml(c.lyDo || '')
-              : `${escHtml(c.nhanCoSo)}: <b>${c.donVi === '%' ? String(Math.round(c.coSo * 10) / 10).replace('.', ',') : fmt(c.coSo)}</b> ${escHtml(c.donVi)}`}${c.ghiChu ? ' · ' + escHtml(c.ghiChu) : ''}</div>
+              : `${escHtml(c.nhanCoSo)}: <b>${c.donVi === '%' ? String(Math.round(c.coSo * 10) / 10).replace('.', ',') : fmt(c.coSo)}</b> ${escHtml(c.donVi)}`}${c.ghiChu ? ' · ' + escHtml(c.ghiChu) : ''}</div>`}
             ${c.moc !== undefined ? `<div style="font-size:11.5px;color:var(--text2)">Mốc hàng hỏng: <b>${c.moc > 0 ? fmt(c.moc) + 'đ' : 'chưa đặt'}</b>${c.daHuy !== undefined ? ` · Đã hủy: <b style="color:${c.moc > 0 && c.daHuy > c.moc ? 'var(--red)' : 'var(--text)'}">${fmt(c.daHuy)}đ</b>` : ''}</div>` : ''}
           </div>
-          <b style="white-space:nowrap;color:${c.loai === 'tru' ? 'var(--red)' : 'var(--green)'}">${c.khongCo ? '—' : (c.loai === 'tru' ? '−' : '+') + fmt(c.tien)}</b>
+          <b style="white-space:nowrap;color:${c.loai === 'tru' || c.tien < 0 ? 'var(--red)' : 'var(--green)'}">${c.khongCo ? '—' : (c.loai === 'tru' || c.tien < 0 ? '−' : '+') + fmt(Math.abs(c.tien))}</b>
         </div>`).join('')}
       <div style="display:flex;justify-content:space-between;font-weight:700;padding-top:8px">
         <span>Thưởng còn lại${tong.truCT ? ' / trừ lương' : ''}</span><span>${fmt(tong.thuongCT || 0)}đ${tong.truCT ? ` / −${fmt(tong.truCT)}đ` : ''}</span></div>
@@ -34391,8 +34400,19 @@ const QT_CACH = {
   phan_tram:   { ten: 'Phần trăm', moTa: 'VD 2% doanh thu' },
   moi_don_vi:  { ten: 'Số tiền × số lượng', moTa: 'VD 2.000đ mỗi đơn, 1.000đ mỗi phút trễ' },
   co_dinh_neu: { ten: 'Số tiền cố định khi đạt điều kiện', moTa: 'VD thưởng 500.000đ nếu hàng hỏng ≤ 100% mốc' },
-  bac_thang:   { ten: 'Bậc thang', moTa: 'Mỗi khoảng một mức (số tiền hoặc %)' }
+  bac_thang:   { ten: 'Bậc thang', moTa: 'Mỗi khoảng một mức (số tiền hoặc %)' },
+  theo_sao:    { ten: 'Theo sao (5 mức)', moTa: 'Bắt đầu 5 sao, mỗi lần (VD bị nhắc vệ sinh) trừ 1 sao, thấp nhất 1 sao. Mỗi mức sao một số tiền, được để âm' }
 };
+// v956: cách tính "Theo sao" — sao = 5 − chỉ số (thấp nhất 1). mucSao[i] = tiền của (i+1) sao; âm = trừ vào thưởng.
+const QT_SAO_MD = [-200000, 0, 250000, 400000, 500000];
+const qtSao = (v) => Math.max(1, Math.min(5, 5 - Math.floor(Number(v) || 0)));
+const qtMucSao = (q) => Array.isArray(q?.mucSao) && q.mucSao.length === 5 ? q.mucSao.map(x => Number(x) || 0) : [...QT_SAO_MD];
+const qtTienGon = (n) => !n ? '0đ' : (n > 0 ? '+' : '−') + (Math.abs(n) % 1000 === 0 ? fmt(Math.abs(n) / 1000) + 'k' : fmt(Math.abs(n)) + 'đ');
+const qtSaoIcon = (n, co = 13) => `<span style="color:#F59E0B;font-size:${co}px;letter-spacing:1px">${'★'.repeat(n)}</span><span style="color:#D1D5DB;font-size:${co}px;letter-spacing:1px">${'★'.repeat(5 - n)}</span>`;
+function qtThangSaoHtml(muc, saoNay) {   // 5★ +500k · 4★ +400k ... — mức đang đạt tô đậm
+  return [5, 4, 3, 2, 1].map(n => { const t = muc[n - 1], on = n === saoNay;
+    return `<span style="display:inline-flex;align-items:center;gap:3px;white-space:nowrap;padding:1px 6px;border-radius:10px;${on ? 'background:#FEF3C7;font-weight:700;color:var(--text)' : ''}">${n}<span style="color:#F59E0B">★</span> <span style="color:${t < 0 ? 'var(--red)' : t > 0 ? 'var(--green)' : 'var(--text2)'}">${qtTienGon(t)}</span></span>`; }).join(' ');
+}
 const QT_SO_SANH = { '>=': '≥', '>': '>', '<=': '≤', '<': '<' };
 let QUY_TAC_THUONG = [];
 // Mức phút trễ được bỏ qua: lấy từ công thức trừ đi trễ đang bật ("trễ quá N phút"). Trễ không vượt mức này thì không gắn nhãn trễ.
@@ -34548,6 +34568,7 @@ function qtTinh(q, du) {
       } else { tien = Number(b.giaTri) || 0; ghiChu = `bậc đến ${fmt(b.den)}`; }
     }
   }
+  if (q.cachTinh === 'theo_sao') { const sao = qtSao(v); return { coSo: v, tien: qtMucSao(q)[sao - 1], ghiChu: '', sao }; }   // v956
   return { coSo: v, tien: Math.round(tien), ghiChu };
 }
 // Bậc tính bằng % lấy % của chỉ số nào. Chưa chọn: lấy chính chỉ số "tính theo" nếu nó là tiền;
@@ -34567,10 +34588,12 @@ function qtTinhChoNguoi(vaiTroId, du) {
     if (!qtApDung(q, vaiTroId)) continue;
     const r = qtTinh(q, du);
     const vaoLuong = false;   // Đã bỏ "trừ vào lương": mọi khoản trừ đều giảm vào thưởng
-    if (q.loai !== 'tru') thuongGoc += r.tien; else if (vaoLuong) truLuong += r.tien; else truVaoThuong += r.tien;
+    if (q.loai !== 'tru') { if (r.tien >= 0) thuongGoc += r.tien; else truVaoThuong -= r.tien; }   // v956: mức thưởng âm (1 sao) = trừ vào thưởng
+    else if (vaoLuong) truLuong += r.tien; else truVaoThuong += r.tien;
     const laHong = /hang_hong/.test(q.coSo || '');
     chiTiet.push({ id: q.id, ten: q.ten, nhanCoSo: QT_CO_SO[q.coSo]?.ten || '', loai: q.loai, vaoLuong, coSo: r.coSo, donVi: QT_CO_SO[q.coSo]?.donVi || '', tien: r.tien, ghiChu: r.ghiChu, khongCo: r.khongCo, lyDo: r.lyDo,
-      moc: laHong ? (Number(qtMocCua(du, q)) || 0) : undefined, daHuy: laHong && du.phieuHuy ? qtTienHuy(du.phieuHuy, q) : undefined });
+      moc: laHong ? (Number(qtMocCua(du, q)) || 0) : undefined, daHuy: laHong && du.phieuHuy ? qtTienHuy(du.phieuHuy, q) : undefined,
+      sao: r.sao, mucSao: q.cachTinh === 'theo_sao' ? qtMucSao(q) : undefined });
   }
   // Lỗi đóng gói sai quy trình: chỉ trừ vào thưởng (cùng nhóm các khoản trừ công thức)
   const loiDG = (du.loiDongGoi || []).filter(x => !x.huy);
@@ -34590,6 +34613,7 @@ function qtMoTa(q) {
   const tr = (QT_CO_SO[q.coSo]?.tre ? ` (trễ quá ${Number(q.nguongPhut) || 0} phút)` : '')
     + (QT_CO_SO[q.coSo]?.kho && qtKhoHuy(q).length === 1 ? ` (${qtKhoHuy(q)[0] === 'san' ? 'Kho Online' : 'Kho Cửa hàng'})` : '');
   const g = Number(q.giaTri) || 0;
+  if (q.cachTinh === 'theo_sao') { const m = qtMucSao(q); return `Theo sao — bắt đầu 5 sao, mỗi ${QT_CO_SO[q.coSo]?.donVi || 'lần'} (${cs}) trừ 1 sao: ` + [5, 4, 3, 2, 1].map(n => `${n}★ ${qtTienGon(m[n - 1])}`).join(' · '); }
   if (q.cachTinh === 'phan_tram') return `${String(g).replace('.', ',')}% × ${cs}${nh}${tr}`;
   if (q.cachTinh === 'moi_don_vi') return `${fmt(g)}đ × ${cs}${nh}${tr}`;
   if (q.cachTinh === 'co_dinh_neu') return `${fmt(g)}đ nếu ${cs}${nh}${tr} ${QT_SO_SANH[q.soSanh || '>=']} ${fmt(Number(q.nguong) || 0)}${QT_CO_SO[q.coSo]?.donVi === '%' ? '%' : ''}`;
@@ -34773,6 +34797,12 @@ function qtVeForm(moi) {
       <button class="btn-xs" onclick="qtXoaBac(${i})">✕</button></div>`).join('')}</div>
     <button class="btn-outline" style="width:100%;margin-bottom:8px" onclick="qtThemBac()">+ Thêm bậc</button>
     <div class="field"><label>Bậc tính bằng % thì lấy % của</label><button class="bh-chon-tt" style="width:100%;font-weight:600" onclick="qtChonCoSo('coSoNhan')">${escHtml(QT_CO_SO[qtCoSoNhan(q)]?.ten || '')}</button></div>`;
+  else if (q.cachTinh === 'theo_sao') { const m = qtMucSao(q); cach = `
+    <div style="font-size:12px;font-weight:600;color:var(--text2);margin-bottom:4px">MỖI MỨC SAO (bắt đầu 5 sao, mỗi ${escHtml(cs.donVi || 'lần')} trừ 1 sao — bấm +/− để đổi thưởng/trừ)</div>
+    ${[5, 4, 3, 2, 1].map(n => { const t = m[n - 1]; return `<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px">
+      <span style="flex:0 0 92px">${qtSaoIcon(n, 15)}</span>
+      <button class="bh-chon-tt qtf-saodau" data-dau="${t < 0 ? '-' : '+'}" style="flex:0 0 40px;font-weight:700;color:${t < 0 ? 'var(--red)' : 'var(--green)'}" onclick="qtDoiDauSao(this)">${t < 0 ? '−' : '+'}</button>
+      <input class="qtf-sao" type="text" inputmode="numeric" value="${t ? Math.abs(t).toLocaleString('vi-VN') : ''}" placeholder="0" oninput="dinhDangTien(this)" style="flex:1;min-width:0;text-align:right"><span style="font-size:12px">đ</span></div>`; }).join('')}`; }
   ddbMoKhung('qt-modal', moi ? 'Thêm công thức' : 'Sửa công thức', '', `
     <div class="field"><label>Tên</label><input id="qtf-ten" maxlength="80" value="${escHtml(q.ten || '')}" placeholder="VD: Thưởng doanh số cá"></div>
     <div class="field"><label>Loại</label><div style="display:flex;gap:6px">${chip(q.loai !== 'tru', 'Thưởng (+)', "qtDat('loai','thuong')")}${chip(q.loai === 'tru', 'Trừ (−)', "qtDat('loai','tru')")}</div></div>
@@ -34807,7 +34837,11 @@ function qtDocForm() {
   if (gt('qtf-batdau')) q.batDauTu = so(gt('qtf-batdau'));
   const den = [...document.querySelectorAll('.qtf-bden')], g2 = [...document.querySelectorAll('.qtf-bgt')], dv = [...document.querySelectorAll('.qtf-bdv')];
   if (den.length) q.bac = den.map((o, i) => ({ den: so(o), giaTri: dv[i]?.dataset.dv === '%' ? so(g2[i]) : (Number(String(g2[i]?.value || '').replace(/[^\d]/g, '')) || 0), donVi: dv[i]?.dataset.dv || 'đ' }));
+  const sao = [...document.querySelectorAll('.qtf-sao')], dau = [...document.querySelectorAll('.qtf-saodau')];   // v956: thứ tự trên form 5★ → 1★
+  if (sao.length === 5) q.mucSao = [4, 3, 2, 1, 0].map(i => docTien(sao[i]) * (dau[i]?.dataset.dau === '-' ? -1 : 1));
 }
+window.qtDoiDauSao = function(b) { b.dataset.dau = b.dataset.dau === '-' ? '+' : '-'; b.textContent = b.dataset.dau === '-' ? '−' : '+'; b.style.color = b.dataset.dau === '-' ? 'var(--red)' : 'var(--green)';
+  qtDocForm(); const x = document.getElementById('qtf-xem'); if (x) x.innerHTML = `<b>${qtDang.loai === 'tru' ? 'Trừ' : 'Thưởng'}:</b> ${escHtml(qtMoTa(qtDang))}`; };
 window.qtDat = function(k, v) { qtDocForm(); qtDang[k] = v; qtVeForm(!QUY_TAC_THUONG.some(x => x.id === qtDang.id)); };
 // Cây nhóm hàng có ô tick; tick nhóm cha là gồm luôn nhóm con
 function qtCayNhom(dsChon) {
@@ -34855,6 +34889,7 @@ window.qtChonCach = function() {
   qtDocForm();
   moBangChon('Cách tính', Object.entries(QT_CACH).map(([gt, c]) => ({ gt, nhan: c.ten, phu: c.moTa })), qtDang.cachTinh, (v) => {
     qtDang.cachTinh = v; if (v === 'bac_thang' && !(qtDang.bac || []).length) qtDang.bac = [{ den: 0, giaTri: 0, donVi: 'đ' }];
+    if (v === 'theo_sao' && !Array.isArray(qtDang.mucSao)) qtDang.mucSao = [...QT_SAO_MD];
     qtVeForm(!QUY_TAC_THUONG.some(x => x.id === qtDang.id));
   });
 };
@@ -34884,7 +34919,9 @@ window.qtLuu = async function() {
   const q = qtDang;
   if (!q.ten) { showToast('Đặt tên cho công thức', true); return; }
   if (q.cachTinh === 'bac_thang' && !(q.bac || []).length) { showToast('Thêm ít nhất 1 bậc', true); return; }
-  if (q.cachTinh !== 'bac_thang' && !(Number(q.giaTri) > 0)) { showToast('Nhập giá trị lớn hơn 0', true); return; }
+  if (q.cachTinh === 'theo_sao' && !qtMucSao(q).some(Boolean)) { showToast('Nhập số tiền cho ít nhất 1 mức sao', true); return; }
+  if (q.cachTinh !== 'bac_thang' && q.cachTinh !== 'theo_sao' && !(Number(q.giaTri) > 0)) { showToast('Nhập giá trị lớn hơn 0', true); return; }
+  if (q.cachTinh !== 'theo_sao') delete q.mucSao;
   if (!QT_CO_SO[q.coSo]?.nhom) q.nhomHang = { kieu: 'tat_ca', ds: [] };
   else if (q.nhomHang?.kieu && q.nhomHang.kieu !== 'tat_ca' && !(q.nhomHang.ds || []).length) { showToast('Tick ít nhất 1 nhóm hàng', true); return; }
   if (QT_CO_SO[q.coSo]?.kho) { if (Array.isArray(q.khoHuy) && !q.khoHuy.length) { showToast('Chọn ít nhất 1 kho', true); return; } q.khoHuy = qtKhoHuy(q); }
@@ -36875,7 +36912,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v955</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v956</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -36933,7 +36970,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v955</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v956</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -36983,7 +37020,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v955</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v956</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -37000,7 +37037,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v955</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v956</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
