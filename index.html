@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 969;
+  const APP_VERSION = 970;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -7327,7 +7327,7 @@ const CAC_MUC_THUONG = [
     moTa: 'Trên tổng doanh thu bán tại quầy của mọi nhân viên, chia theo nhóm hàng',
     truong: ['ptCuaHangTuoi', 'ptCuaHangPhuKien'] },
   { key: 'dtSan',     ten: 'Doanh thu sàn TMĐT',
-    moTa: 'Trên tổng doanh thu đơn sàn đã giao trong tháng',
+    moTa: 'Trên tổng doanh thu đơn sàn hoàn thành (hết hạn trả hàng) trong tháng',
     truong: ['phanTramDTSan'] },
   { key: 'truTre',    ten: 'Đi trễ',
     moTa: 'Trừ tiền khi vào muộn. Admin xử lý ca trễ thì khoản trừ tự bỏ.',
@@ -33592,7 +33592,9 @@ window.blChonNVHoaHong = function() {
 // từng nhân viên — mười người là mười lần truy vấn, chậm và tốn.
 // Số liệu cả cửa hàng trong tháng (cho công thức tính theo cả cửa hàng).
 // Ai không có quyền xem thì phần đó để trống (undefined) — công thức đó hiện "—".
-// v969: Doanh thu sàn TMĐT đã giao của tháng — đọc ĐỦ đơn sàn đặt trong tháng (trước đây chỉ cộng các đơn có sẵn trong máy -> thiếu và giảm dần)
+// v970: Doanh thu sàn TMĐT HOÀN THÀNH trong tháng (cả cửa hàng) — cùng quy tắc thưởng đóng gói:
+// đơn đã giao, hoanTatLuc (ngày giao xong + 15 ngày hết hạn trả hàng) nằm trong tháng và đã tới, không bị trả / hoàn.
+// Đơn chưa hết hạn trả hàng tự sang tháng sau. (v969 trở về trước: đơn ĐẶT trong tháng đã giao.)
 const qtDtSanBoNho = new Map();
 async function qtDtSanThang(dau, cuoi) {
   const khoa = dau.toISOString() + '|' + cuoi.toISOString(), c = qtDtSanBoNho.get(khoa);
@@ -33600,13 +33602,16 @@ async function qtDtSanThang(dau, cuoi) {
   const tok = await currentUser.getIdToken();
   const r = await fetch(LN_FS.replace(/\/documents$/, '/documents:runQuery'), { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' },
     body: JSON.stringify({ structuredQuery: { from: [{ collectionId: 'don_hang_san' }], where: { compositeFilter: { op: 'AND', filters: [
-      { fieldFilter: { field: { fieldPath: 'ngayDat' }, op: 'GREATER_THAN_OR_EQUAL', value: { timestampValue: dau.toISOString() } } },
-      { fieldFilter: { field: { fieldPath: 'ngayDat' }, op: 'LESS_THAN_OR_EQUAL', value: { timestampValue: cuoi.toISOString() } } }] } },
-      select: { fields: [{ fieldPath: 'trangThaiGiaoMa' }, { fieldPath: 'tongTien' }, { fieldPath: 'tienHangTra' }] }, limit: 20000 } }) });
+      { fieldFilter: { field: { fieldPath: 'hoanTatLuc' }, op: 'GREATER_THAN_OR_EQUAL', value: { timestampValue: dau.toISOString() } } },
+      { fieldFilter: { field: { fieldPath: 'hoanTatLuc' }, op: 'LESS_THAN_OR_EQUAL', value: { timestampValue: cuoi.toISOString() } } }] } },
+      select: { fields: [{ fieldPath: 'trangThaiGiaoMa' }, { fieldPath: 'tongTien' }, { fieldPath: 'tienHangTra' }, { fieldPath: 'traHangDoiSoat' }, { fieldPath: 'hoanTatLuc' }] }, limit: 20000 } }) });
   if (!r.ok) throw new Error('HTTP ' + r.status);
   const n = (v) => Number(v?.integerValue ?? v?.doubleValue ?? 0) || 0;
   let tien = 0, so = 0;
-  (await r.json()).forEach(x => { const f = x.document?.fields; if (!f || n(f.trangThaiGiaoMa) !== MA_GIAO.DA_GIAO) return; tien += Math.max(0, n(f.tongTien) - n(f.tienHangTra)); so++; });
+  const bayGio = Date.now();
+  (await r.json()).forEach(x => { const f = x.document?.fields; if (!f || n(f.trangThaiGiaoMa) !== MA_GIAO.DA_GIAO || f.traHangDoiSoat?.booleanValue === true) return;
+    const ht = Date.parse(f.hoanTatLuc?.timestampValue || ''); if (!(ht <= bayGio)) return;
+    tien += Math.max(0, n(f.tongTien) - n(f.tienHangTra)); so++; });
   qtDtSanBoNho.set(khoa, { tien, so, luc: Date.now() });
   return tien;
 }
@@ -33638,8 +33643,8 @@ async function qtDuLieuCuaHang(thang, donBanCoSan) {
   }
   if (kq.dtSan === undefined && (coQuyen('luong_xemtatca') || currentUserData?.role === 'admin')) {
     kq.dtSan = allDonHangSan.reduce((t, d) => {
-      const ng = d.ngayDat?.toDate ? d.ngayDat.toDate().getTime() : 0;
-      if (ng < dau.getTime() || ng > cuoi.getTime() || trangThaiHienThi(d) !== 'da_giao') return t;
+      const ht = d.hoanTatLuc?.toDate ? d.hoanTatLuc.toDate().getTime() : 0;   // v970: theo ngày hoàn thành
+      if (!ht || ht < dau.getTime() || ht > cuoi.getTime() || ht > Date.now() || d.traHangDoiSoat === true || Number(d.trangThaiGiaoMa) !== MA_GIAO.DA_GIAO) return t;
       return t + Math.max(0, (Number(d.tongTien) || 0) - (Number(d.tienHangTra) || 0));
     }, 0);
   }
@@ -33848,7 +33853,7 @@ function veDanhSachLuong(dl) {
       </div>
       <div style="display:flex;gap:14px;font-size:12px;color:var(--text2);margin-top:6px;flex-wrap:wrap">
         <span>Doanh thu quầy <b style="color:var(--text)">${fmt(dl.dtCuaHang || 0)}đ</b></span>
-        <span>Sàn TMĐT <b style="color:var(--text)">${fmt(dl.dtSan || 0)}đ</b></span>
+        <span title="Đơn sàn hoàn thành trong tháng: đã giao, hết hạn trả hàng 15 ngày, không bị trả / hoàn">Sàn TMĐT hoàn thành <b style="color:var(--text)">${fmt(dl.dtSan || 0)}đ</b></span>
       </div>
     </div>
 
@@ -34792,7 +34797,7 @@ const QT_CO_SO = {
   dt_ban:          { ten: 'Doanh thu bán tại quầy — cá nhân', donVi: 'đ', nhom: true },
   so_don_ban:      { ten: 'Số đơn bán tại quầy — cá nhân', donVi: 'đơn' },
   dt_cuahang:      { ten: 'Doanh thu bán tại quầy — cả cửa hàng', donVi: 'đ', nhom: true, chung: true },
-  dt_san:          { ten: 'Doanh thu sàn TMĐT đã giao — cả cửa hàng', donVi: 'đ', chung: true },
+  dt_san:          { ten: 'Doanh thu sàn TMĐT hoàn thành (hết hạn trả hàng) — cả cửa hàng', donVi: 'đ', chung: true },
   so_don_goi:      { ten: 'Số đơn sàn đã đóng gói — cá nhân', donVi: 'đơn' },
   dt_don_goi:      { ten: 'Doanh thu đơn sàn mình đóng gói (hoàn thành — hết hạn trả hàng)', donVi: 'đ' },
   so_cong:         { ten: 'Số công trong tháng', donVi: 'công' },
@@ -35455,7 +35460,7 @@ function veKhoiCongThucThuong(vaiTroId) {
         Chưa bật mục đó thì mọi hàng tính là phụ kiện.
       </div>`;
     if (muc.key === 'dtSan') return oSo('phanTramDTSan', 'Phần trăm doanh thu sàn TMĐT',
-      'Tính trên doanh thu đơn sàn đã giao', '%');
+      'Tính trên doanh thu đơn sàn hoàn thành (hết hạn trả hàng)', '%');
     if (muc.key === 'hangHong') return veKhoiHangHong(vaiTroId, c);
     if (muc.key === 'truTre') return `
       <div style="display:flex;align-items:center;gap:6px;margin-bottom:8px;flex-wrap:wrap">
@@ -37332,7 +37337,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v969</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v970</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -37390,7 +37395,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v969</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v970</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -37440,7 +37445,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v969</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v970</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -37457,7 +37462,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v969</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v970</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
