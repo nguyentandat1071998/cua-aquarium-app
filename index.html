@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 963;
+  const APP_VERSION = 964;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -9546,6 +9546,8 @@ function lnTinhKhoan(kq) {
   if (kq.spQc) qc.shopee = (qc.shopee || 0) + kq.spQc.chi;
   const pr = kq.spPhiRut?.tien || 0;   // v951: phí rút tiền Shopee -> Chi phí vận hành của Shopee
   if (pr) { rieng.shopee = (rieng.shopee || 0) + pr; nhomVH['Phí rút tiền Shopee'] = { shopee: pr }; }
+  const pq = kq.spPhiRut?.qf?.tien || 0;   // v964: phí Quick Funds Shopee (0,5% mỗi đợt ứng tiền) -> Chi phí vận hành của Shopee
+  if (pq) { rieng.shopee = (rieng.shopee || 0) + pq; nhomVH['Phí Quick Funds Shopee (0,5%)'] = { shopee: pq }; }
   return { ds, rieng, huy, qc, nhomVH, chung, bo, soDon };
 }
 window.lnDoiThang = function(buoc) {
@@ -9874,10 +9876,15 @@ window.lnCapNhatSp = async function() {
 async function lnPhiRutSp(thang) {
   const [y, m] = thang.split('-').map(Number), tu = new Date(y, m - 1, 1).getTime(), den = Math.min(Date.now(), new Date(y, m, 1).getTime()), w = [];
   for (let t = tu; t < den; t += 8 * 86400000) w.push([t, Math.min(den, t + 8 * 86400000)]);
-  const rs = await Promise.all(w.map(([a, b]) => goiWorkerAdmin('sp-vi', { tu: new Date(a).toISOString(), den: new Date(b).toISOString(), chiLoai: ['WITHDRAWAL_CREATED'] })));
+  const rs = await Promise.all(w.map(([a, b]) => goiWorkerAdmin('sp-vi', { tu: new Date(a).toISOString(), den: new Date(b).toISOString(), chiLoai: ['WITHDRAWAL_CREATED', 'FAST_ESCROW_DISBURSE'] })));
   const mp = new Map(); rs.forEach(r => { if (!r.success) throw new Error(r.error || 'Lỗi đọc ví Shopee'); (r.ds || []).forEach(x => mp.set(String(x.transaction_id), x)); });
-  const ds = [...mp.values()].filter(x => { const t = Number(x.create_time) * 1000; return t >= tu && t < den; });
-  return { tien: ds.reduce((s2, x) => s2 + (Math.round(Number(x.transaction_fee)) || 0), 0), so: ds.length, coPhi: ds.filter(x => Number(x.transaction_fee) > 0).length };
+  const tat = [...mp.values()].filter(x => { const t = Number(x.create_time) * 1000; return t >= tu && t < den; });
+  const ds = tat.filter(x => x.transaction_type === 'WITHDRAWAL_CREATED');
+  // v964: phí Quick Funds = 0,5% số tiền nhận ngay (tối thiểu 100đ / lần). Ví nhận 99,5% -> phí = tiền nhận × 0,5 / 99,5 (tính theo từng đợt)
+  const qf = tat.filter(x => x.transaction_type === 'FAST_ESCROW_DISBURSE' && Number(x.amount) > 0);
+  const phiQf = qf.reduce((s2, x) => s2 + Math.max(100, Math.round(Number(x.amount) * 0.005 / 0.995)), 0);
+  return { tien: ds.reduce((s2, x) => s2 + (Math.round(Number(x.transaction_fee)) || 0), 0), so: ds.length, coPhi: ds.filter(x => Number(x.transaction_fee) > 0).length,
+    qf: { tien: phiQf, so: qf.length, nhan: qf.reduce((s2, x) => s2 + Math.round(Number(x.amount) || 0), 0) } };
 }
 function lnHtmlHoan(kq, dt) {
   const loc = (x) => lnKenhLoc === 'tat' || x.k === lnKenhLoc;
@@ -37139,7 +37146,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v963</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v964</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -37197,7 +37204,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v963</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v964</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -37247,7 +37254,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v963</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v964</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -37264,7 +37271,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v963</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v964</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
