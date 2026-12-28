@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 980;
+  const APP_VERSION = 982;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -9179,7 +9179,7 @@ async function lnTai(thang) {
     lnRestDoc('cau_hinh/loi_nhuan', () => getDoc(doc(db, 'cau_hinh', 'loi_nhuan'))).catch(() => null),
     // v933: phiếu chi chia cho nhiều tháng (mọi tháng) — lỗi truy vấn thì tính đủ ở tháng chi như cũ và báo
     lnRest('so_quy', [['chiaThang', '>', 1]], 3000, () => getDocs(query(collection(db, 'so_quy'), where('chiaThang', '>', 1), limit(3000)))).catch(e => { console.warn('[LN chia tháng]', e.message); return null; }),
-    lnTaiDoiSoat(thang).catch(e => ({ loi: e.message })),   // v937: hoàn trả + phí từ Đối soát sàn
+    Promise.resolve(null),   // v982: BỎ Đối soát KiotViet — hoàn tiền lấy theo dữ liệu sàn, phí chưa có số thật tính theo % dự kiến
     // v940: thẻ kho nhập lại hàng khách trả (mọi lúc, theo mã đơn) + hàng lỗi giao thất bại đã sửa / đổi NCC + đơn hoàn đã xác nhận
     lnRest('the_kho', [['loaiGiaoDich', '>=', tkTra], ['loaiGiaoDich', '<', tkTra + '\uf8ff']], 10000, () => getDocs(query(collection(db, 'the_kho'), where('loaiGiaoDich', '>=', tkTra), where('loaiGiaoDich', '<', tkTra + '\uf8ff'), limit(10000)))).catch(e => { console.warn('[LN thẻ kho trả]', e.message); return null; }),
     lnRest('the_kho', [['loaiGiaoDich', '>=', tkLoi], ['loaiGiaoDich', '<', tkLoi + '\uf8ff']], 5000, () => getDocs(query(collection(db, 'the_kho'), where('loaiGiaoDich', '>=', tkLoi), where('loaiGiaoDich', '<', tkLoi + '\uf8ff'), limit(5000)))).catch(e => { console.warn('[LN thẻ kho lỗi]', e.message); return null; }),
@@ -9273,7 +9273,7 @@ async function lnTai(thang) {
     else themDong(k, '', 'Sàn đền bù', 0, tien, 0);
   };
   const dsMap = sDs instanceof Map ? sDs : null;
-  kq.dsLoi = dsMap ? '' : (sDs?.loi || 'không tải được'); kq.dsSo = dsMap ? dsMap.size : 0; kq.dsHoan = []; kq.dsThatBai = [];
+  kq.dsLoi = '';   // v982 kq.dsSo = dsMap ? dsMap.size : 0; kq.dsHoan = []; kq.dsThatBai = [];
   kq.dsShip = []; kq.spMa = []; kq.spTk = { co: 0, thieu: 0, luc: spTn?.luc || null, nguoi: spTn?.nguoi || '' };   // v947
   kq.spQc = sSpQc?.success ? (sSpQc.ds || []).reduce((a, x) => ({ chi: a.chi + (Number(x.chi) || 0), gmv: a.gmv + (Number(x.gmv) || 0), don: a.don + (Number(x.don) || 0) }), { chi: 0, gmv: 0, don: 0 }) : null;   // v949
   kq.spQcLoi = sSpQc?.success ? '' : String(sSpQc?.error || '');
@@ -9342,7 +9342,18 @@ async function lnTai(thang) {
     // Hoàn tiền: cột Hoàn trả của Đối soát (hoàn một phần thì chỉ phần đã hoàn); chưa có đối soát thì theo phiếu trả hàng KiotViet
     // v943: kết quả đơn trả hàng (chọn tay / nhập file): Thắng khiếu nại thì không trừ hoàn; còn lại vẫn trừ (Đang xử lý = trừ tạm)
     const kqT = lnKqTraCua(kqTraMap, d);
-    const traGoc = Math.min(Math.max(0, goc), ds ? Math.max(0, Number(ds.hoan) || 0) : (Number(d.tienHangTra) || 0));
+    // v982: tiền hàng hoàn THEO SÀN (thay Đối soát KiotViet): Shopee (hoàn toàn bộ / hoàn trước quyết toán), file TikTok (tiền hàng hoàn), Lazada (tiền hàng sau đảo).
+    // Sàn chưa có số (hoặc Shopee hoàn sau quyết toán) -> theo phiếu trả hàng như cũ
+    let traSan = null;
+    if (spR && spR.e != null && !spR.lo) {
+      const laTraSp = (spR.tr || 0) > 0 || (spR.hr || 0) > 0 || (spR.vn || 0) > 0 || lnSpDc(spR).some(a => a[0] < 0 && LN_RE_TRA.test(a[1]));
+      traSan = laTraSp && Number(spR.e) <= 0 ? goc : (Number(spR.hr) || 0) > 0 ? Number(spR.hr) : (laTraSp ? null : 0);
+    } else if (kn === 'tiktok' && ttDon) {
+      const t2 = ttDon.get(String(d.maDonSan || '').trim()); if (t2 && (t2.dt || t2.p || t2.hn)) traSan = Math.abs(Number(t2.hn) || 0);
+    } else if (kn === 'lazada' && lzDon) {
+      const l2 = lzDon.get(lzKhoa(d)); if (l2 && l2.tienHang > 0) traSan = Math.max(0, goc - l2.tienHang * Math.max(1, goc) / (lzTong.get(lzKhoa(d)) || Math.max(1, goc)));
+    }
+    const traGoc = Math.min(Math.max(0, goc), ds ? Math.max(0, Number(ds.hoan) || 0) : traSan != null ? Math.round(traSan) : (Number(d.tienHangTra) || 0));
     const tra = kqT?.kq === 'thang_kn' ? 0 : traGoc, dt = Math.max(0, goc - tra);
     const kTK = tkDon(d);
     const dong = chiaDong((d.chiTiet || []).map(c => {
@@ -9381,7 +9392,7 @@ async function lnTai(thang) {
     if (den) ganDenBu(kn, den, d.chiTiet);   // v966
     const nhapLai = dong.reduce((a, y) => a + y.nhapLai, 0);
     if (traGoc > 0 || nhapLai > 0 || kqT) kq.dsHoan.push({ k: kn, ma: maHien, goc, hoan: traGoc, tru: tra, phi, phiTinh, phiNhap: kqT?.phi ?? null, kq: kqT?.kq || '', den, skus: dong.map(y => y.c.maHang).filter(Boolean),
-      nguon: ds ? 'ds' : 'kv', traKho: nhapLai > 0, nhapLai, slGoc: dong.reduce((a, y) => a + y.slGoc, 0), von });
+      nguon: ds ? 'ds' : traSan != null ? (kn === 'shopee' ? 'sp' : kn === 'tiktok' ? 'tt' : 'lz') : 'kv', traKho: nhapLai > 0, nhapLai, slGoc: dong.reduce((a, y) => a + y.slGoc, 0), von });
     const k = kenh(kn); k.don++; k.dt += Math.max(goc, dt); k.tra += Math.max(goc, dt) - dt; k.von += von; k.phi += phi; if (duKien) k.phiDuKien++;
     { const th = tach ? (tach.thue || 0) : (phi > 0 && dt > 0 ? Math.min(phi, Math.round(dt * LN_THUE_SAN)) : 0);   // v949: thuế sàn khấu trừ — không có số sàn thì ước tính 1,5%
       k.thue += th; if (!tach) k.thueUoc += th; }
@@ -10260,7 +10271,7 @@ function lnVe() {
     ${lnXemHoan ? lnHtmlHoan(kq, dt) : ''}
     ${kq.dsLoi ? `<div style="font-size:12px;color:#B45309;margin-top:6px">⚠️ Không tải được Đối soát sàn (${escHtml(kq.dsLoi)}) — hoàn tiền đang theo phiếu trả hàng KiotViet, phí theo hóa đơn.</div>` : ''}
     <div style="font-size:12px;color:var(--text2);margin-top:6px;line-height:1.5">Lãi của kênh = doanh thu − hoàn tiền / trả hàng + sàn đền bù − giá vốn − phí sàn − thuế sàn − phí tiếp thị − phí ship shop chịu − quảng cáo − chi phí vận hành − xuất hủy của kênh (bấm Chi phí vận hành để xem từng khoản). Hoàn tiền tính theo Kết quả từng đơn trả hàng; đơn chưa có kết quả trừ tạm. Lãi ròng = tổng lãi các kênh − chi phí chung.
-      Bấm tên kênh để xem Theo ngày, Nhóm hàng, Mã hàng của kênh đó. Hoàn tiền của sàn lấy theo Đối soát (bấm dòng Hoàn tiền để xem từng đơn); phí Shopee lấy thẳng từ Shopee khi đã cập nhật.
+      Bấm tên kênh để xem Theo ngày, Nhóm hàng, Mã hàng của kênh đó. Hoàn tiền của sàn lấy theo dữ liệu sàn (Shopee, Lazada, file TikTok), chưa có thì theo phiếu trả hàng; phí sàn chưa có số thật tính theo % dự kiến (bấm dòng Hoàn tiền để xem từng đơn); phí Shopee lấy thẳng từ Shopee khi đã cập nhật.
       Phí ship shop chịu = phí ship sàn trừ shop ở đơn giao thất bại, đơn hoàn tiền, đơn lố cân nặng (bấm để xem từng đơn). Lazada lấy phí thật từng đơn qua kết nối Lazada${kq.lzLoi ? ` <span style="color:#B45309">(chưa lấy được: ${escHtml(kq.lzLoi.slice(0, 80))})</span>` : ''}. TikTok lấy phí thật từng đơn theo file TikTok đã nhập${kq.ttTk?.den ? ` (có quyết toán đến ${cntDM(kq.ttTk.den)}: ${fmt(kq.ttTk.co)}/${fmt(kq.ttTk.co + kq.ttTk.thieu)} đơn${kq.ttTk.boiSo ? `, cộng ${kq.ttTk.boiSo} khoản TikTok bồi thường ${lnS(kq.ttTk.boi)} vào Sàn đền bù` : ''})` : ' (chưa nhập file — đang theo Đối soát)'} · <a href="javascript:void 0" onclick="vsNhapTt()">Nhập file TikTok</a>. Thuế sàn khấu trừ = thuế GTGT 1% + TNCN 0,5% sàn giữ lại khi trả tiền (số thật theo sàn; đơn chưa có số thì ước tính 1,5% doanh thu). Chi phí quảng cáo: Shopee lấy chi tiêu thật từ Shopee Ads${kq.spQcLoi ? ` <span style="color:#B45309">(chưa lấy được: ${escHtml(kq.spQcLoi.slice(0, 80))} — đang theo Sổ quỹ)</span>` : ''}; kênh khác theo Sổ quỹ — quẹt thẻ loại Quảng cáo, Ví sàn › Sàn trừ Quảng cáo, phiếu chi danh mục bắt đầu bằng "Quảng cáo" (tick kênh ở bảng Chi phí). Tiền nạp quảng cáo Shopee ghi trong Sổ quỹ không tính thêm.${T.phiDuKien ? ` <span style="color:#D97706">${T.phiDuKien} đơn sàn dùng phí dự kiến.</span>` : ''}${kq.hoan || kq.huyDon ? ` Không tính ${kq.huyDon} đơn sàn hủy, ${kq.hoan} đơn chuyển hoàn.` : ''}</div>`;
 
   // 2. Theo ngày / nhóm / mã — lọc theo kênh đang chọn
@@ -33323,7 +33334,15 @@ async function layDonSanTheoNgay(truong, tu, den) {
   const ngays = [];
   for (let d = new Date(tuNgay + 'T12:00:00'); ngayLocal(d) <= denNgay; d = new Date(d.getTime() + 86400000)) ngays.push(ngayLocal(d));
   const tien = k === 'dg' ? 'lsdg_' : 'lsht_';
-  const sns = await Promise.all(ngays.map(n => getDoc(doc(db, 'cau_hinh', tien + n))));
+  // v981: đọc thẳng máy chủ (REST batchGet) như Lợi nhuận — thư viện trên máy có thể trả "không có" cho tài liệu lớn
+  const tok = await currentUser.getIdToken(), goc = LN_FS.replace('https://firestore.googleapis.com/v1/', '');
+  const r = await fetch(`${LN_FS}:batchGet`, { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ documents: ngays.map(n => `${goc}/cau_hinh/${tien}${n}`) }) });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const kq = await r.json();
+  const sns = (Array.isArray(kq) ? kq : []).map(x => x.found ? { exists: () => true, data: () => lnFsMap(x.found.fields || {}) } : { exists: () => false, data: () => ({}) });
+  const coTL = sns.filter(x => x.exists()).length;
+  if (coTL < ngays.length) throw new Error(`thiếu ${ngays.length - coTL}/${ngays.length} ngày`);   // máy chủ luôn tạo đủ tài liệu mỗi ngày
   const a = tu.getTime(), b = den.getTime(), out = [];
   for (const sn of sns) {
     const m = sn.exists() ? (sn.data().d || {}) : {};
@@ -37504,7 +37523,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v980</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v982</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -37562,7 +37581,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v980</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v982</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -37612,7 +37631,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v980</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v982</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -37629,7 +37648,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v980</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v982</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
