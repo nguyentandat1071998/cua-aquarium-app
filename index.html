@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 962;
+  const APP_VERSION = 963;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -12704,7 +12704,7 @@ async function vsTaiSpVi(v) {
     o.tienDon = 0; o.soLanDon = 0; o.dc = []; o.rutSp = [];
     ds.forEach(x => {
       const a = Math.round(Number(x.amount) || 0), t = String(x.transaction_type || ''), luc = Number(x.create_time) * 1000;
-      if (VS_SP_DON.test(t)) { o.tienDon += a; o.soLanDon++; }
+      if (VS_SP_DON.test(t)) { o.tienDon += a; o.soLanDon++; if (t === 'FAST_ESCROW_DISBURSE') o.qfCuoi = Math.max(o.qfCuoi || 0, luc); }
       else if (/^WITHDRAWAL_/.test(t)) { if (t === 'WITHDRAWAL_CREATED' && a < 0) o.rutSp.push({ luc, tien: -a, phi: Math.round(Number(x.transaction_fee) || 0) }); }
       else o.dc.push({ luc, tien: a, loai: t, ma: x.order_sn || '', mo: String(x.description || x.reason || '').slice(0, 140) });
     });
@@ -12713,39 +12713,47 @@ async function vsTaiSpVi(v) {
   try { await vsTaiSpGiu(o); } catch(e) { o.loiGiu = e.message; }
   o.dang = false;
 }
-// v962: Sàn đang giữ (Shopee) = Thu nhập "Sẽ thanh toán" (API get_income_detail, Pending), tách theo trạng thái giao của đơn:
-// đơn đã giao thành công -> Shopee ứng trước vào ví qua Quick Funds (~17h hằng ngày) nên KHÔNG tính là sàn đang giữ;
-// đơn chưa giao xong + đơn đang xử lý trả hàng -> sàn đang giữ.
+// v963: Sàn đang giữ (Shopee) — theo đúng cách Quick Funds chạy (đã đối chiếu từng đợt QF 08–27/12 khớp tới vài trăm đồng):
+//  • ~17h mỗi ngày Shopee ứng 99,5% doanh thu ước tính (phí QF 0,5%) của các đơn đã GIAO CHO ĐVVC (pickup_done_time) kể từ đợt trước;
+//  • chỉ đơn SPX Express (kể cả cồng kềnh) — cả thu hộ lẫn trả trước — và GHN trả trước; SPX Instant, Green SM, AhaMove, Hỏa tốc,
+//    Viettel Post, Điểm nhận hàng / Tủ nhận hàng, GHN thu hộ KHÔNG được ứng -> chờ khách xác nhận / 4 ngày sau giao mới vào ví;
+//  • "Sẽ thanh toán" của Shopee không gồm đơn thu hộ (COD) chưa giao (khách chưa trả tiền).
+const vsSpDuocQF = (hvc, cod) => { const h = String(hvc || ''); if (/^SPX/i.test(h) && !/instant/i.test(h)) return true; if (/giao hàng nhanh|^ghn/i.test(h)) return !cod; return false; };
 async function vsTaiSpGiu(o) {
   const den = ngayLocal(), tuP = lzCong(den, -90), pend = []; let cur = '';
   for (let i = 0; i < 25; i++) {
     const r = await goiWorkerAdmin('sp-dang-giu', { lam: 'chi-tiet', thamSo: { income_status: 2, date_from: tuP, date_to: den, page_size: 100, ...(cur ? { cursor: cur } : {}) } });
     if (!r.success) throw new Error(r.error || 'Lỗi đọc Thu nhập Shopee');
-    const l = r.r?.list || []; l.forEach(x => pend.push(x)); cur = r.r?.next_page?.cursor || '';
-    if (l.length < 100 || !cur) break;
+    const l = r.r?.list || []; l.forEach(x => pend.push(x)); const c = r.r?.next_page?.cursor || '';
+    if (!l.length || !c || c === cur) break; cur = c;
   }
-  const giao = {}, tok = await currentUser.getIdToken(), goc = LN_FS.replace('https://firestore.googleapis.com/v1/', '');
-  for (let i = 0; i < pend.length; i += 100) {
-    const r = await fetch(LN_FS.replace(/\/documents$/, '/documents:batchGet'), { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ documents: pend.slice(i, i + 100).map(x => `${goc}/don_hang_san/${x.order_sn}`), mask: { fieldPaths: ['trangThaiGiao'] } }) });
-    const j = await r.json().catch(() => []);
-    (Array.isArray(j) ? j : []).forEach(x => { if (x.found) giao[x.found.name.split('/').pop()] = x.found.fields?.trangThaiGiao?.stringValue || ''; });
+  const don = {};
+  for (let i = 0; i < pend.length; i += 50) {
+    const r = await goiWorkerAdmin('sp-dang-giu', { lam: 'don', thamSo: { order_sn_list: pend.slice(i, i + 50).map(x => x.order_sn).join(','), response_optional_fields: 'pickup_done_time,shipping_carrier' } });
+    if (!r.success) throw new Error(r.error || 'Lỗi đọc đơn Shopee');
+    (r.r?.order_list || []).forEach(d => { don[d.order_sn] = d; });
   }
-  const ds = pend.map(x => { const tien = Math.round(Number(x.estimated_escrow_amount) || 0), tg = giao[x.order_sn] || '';
-    const nhom = /trả hàng|hoàn tiền/i.test(x.status || '') ? 'tra' : /thành công|đã giao/i.test(tg) ? 'giao' : 'chua';
-    return { ma: x.order_sn, tien, tt: x.status || '', tg, nhom }; });
+  // Đợt Quick Funds gần nhất (từ giao dịch ví); chưa đọc được ví thì lấy 17h hôm nay / hôm qua
+  let qf = o.qfCuoi || 0;
+  if (!qf) { const t = new Date(); t.setHours(17, 0, 0, 0); qf = Date.now() >= t.getTime() + 5 * 60000 ? t.getTime() : t.getTime() - 86400000; }
+  const ds = pend.map(x => { const d = don[x.order_sn] || {}, tien = Math.round(Number(x.estimated_escrow_amount) || 0), pk = (Number(d.pickup_done_time) || 0) * 1000;
+    const hvc = d.shipping_carrier || '', cod = !!d.cod, duoc = vsSpDuocQF(hvc, cod);
+    const nhom = duoc && pk && pk <= qf ? 'qf' : !duoc ? 'khong' : 'cho';
+    return { ma: x.order_sn, tien, tt: x.status || '', hvc, cod, pk, nhom }; });
   const tong = (n) => ds.filter(x => !n || x.nhom === n).reduce((a, x) => a + x.tien, 0), so = (n) => ds.filter(x => !n || x.nhom === n).length;
-  o.spGiu = { ds, tong: tong(), soDon: so(), chua: tong('chua'), soChua: so('chua'), tra: tong('tra'), soTra: so('tra'), giao: tong('giao'), soGiao: so('giao') };
-  o.dangGiu = o.spGiu.chua + o.spGiu.tra; o.soDonGiu = o.spGiu.soChua + o.spGiu.soTra;
+  o.spGiu = { ds, qf, tong: tong(), soDon: so(), qfTien: tong('qf'), soQf: so('qf'), khong: tong('khong'), soKhong: so('khong'), cho: tong('cho'), soCho: so('cho') };
+  o.dangGiu = o.spGiu.khong + o.spGiu.cho; o.soDonGiu = o.spGiu.soKhong + o.spGiu.soCho;
 }
 window.vsXemGiuSp = function() {
   const g = vsDS.shopee?.spGiu; if (!g) return;
-  const NH = [['chua', 'Chưa giao xong (chờ lấy / đang giao) — sàn đang giữ'], ['tra', 'Đang xử lý trả hàng / hoàn tiền — sàn đang giữ'], ['giao', 'Đã giao, chờ khách xác nhận — Shopee đã ứng trước qua Quick Funds']];
-  ddbMoKhung('vs-giu-sp', 'Shopee · Sẽ thanh toán', `${g.soDon} đơn · ${fmt(g.tong)}đ · sàn đang giữ ${fmt(g.chua + g.tra)}đ`, NH.map(([k, ten]) => { const l = g.ds.filter(x => x.nhom === k).sort((a, b) => b.tien - a.tien);
+  const gio = (t) => t ? new Date(t).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : 'chưa giao cho ĐVVC';
+  const NH = [['khong', 'Không thuộc Quick Funds (hỏa tốc, Green SM, GHN thu hộ…) — sàn đang giữ'], ['cho', `Thuộc Quick Funds nhưng chưa giao cho ĐVVC / giao sau đợt ${gio(g.qf)} — sàn đang giữ`], ['qf', 'Đã nhận Quick Funds (99,5% đã vào ví, phần chênh lệch quyết toán khi đơn hoàn tất)']];
+  ddbMoKhung('vs-giu-sp', 'Shopee · Sẽ thanh toán', `${g.soDon} đơn · ${fmt(g.tong)}đ · sàn đang giữ ${fmt(g.khong + g.cho)}đ`, NH.map(([k, ten]) => { const l = g.ds.filter(x => x.nhom === k).sort((a, b) => b.tien - a.tien);
       return `<div style="font-weight:700;font-size:13px;margin:10px 0 4px">${ten}: ${l.length} đơn · ${fmt(l.reduce((a, x) => a + x.tien, 0))}đ</div>
         <div style="max-height:26vh;overflow-y:auto">${l.map(x => `<div style="display:flex;gap:8px;padding:5px 0;border-bottom:1px dashed var(--border);font-size:12.5px">
-          <span style="flex:1;min-width:0"><b>${escHtml(x.ma)}</b><span style="display:block;font-size:11px;color:var(--text2)">${escHtml(x.tg || 'chưa có trong app')} · ${escHtml(x.tt)}</span></span>
-          <b style="white-space:nowrap">${fmt(x.tien)}</b></div>`).join('') || '<div class="info-note" style="margin:0">Không có.</div>'}</div>`; }).join(''),
+          <span style="flex:1;min-width:0"><b>${escHtml(x.ma)}</b><span style="display:block;font-size:11px;color:var(--text2)">${escHtml(x.hvc || '—')}${x.cod ? ' · thu hộ' : ' · trả trước'} · giao ĐVVC ${gio(x.pk)} · ${escHtml(x.tt)}</span></span>
+          <b style="white-space:nowrap">${fmt(x.tien)}</b></div>`).join('') || '<div class="info-note" style="margin:0">Không có.</div>'}</div>`; }).join('')
+      + `<div class="info-note" style="margin-top:10px;font-size:11.5px">Quick Funds: khoảng 17h mỗi ngày Shopee ứng 99,5% doanh thu ước tính (phí 0,5%) của các đơn SPX Express và GHN trả trước đã giao cho ĐVVC từ đợt trước. Đơn hỏa tốc (SPX Instant, Green SM, AhaMove), Viettel Post, điểm/tủ nhận hàng và GHN thu hộ không được ứng — tiền vào ví khi khách bấm Đã nhận hàng hoặc 4 ngày sau giao thành công. "Sẽ thanh toán" không gồm đơn thu hộ chưa giao.</div>`,
     `<button class="btn-outline" style="flex:1" onclick="cntAn('vs-giu-sp')">Đóng</button>`);
   ddbCanhGiua('vs-giu-sp');
 };
@@ -13027,8 +13035,8 @@ function vsVe() {
           <div style="text-align:right;flex-shrink:0"><div style="font-size:11px;color:var(--text2)">Số dư ví</div><b style="font-size:17px">${soDuChu}</b></div></div>
         ${shopee ? vsHtmlSp() : ''}
         <div style="margin-top:6px">
-          ${shopee ? dong('Sàn đang giữ', d.spGiu ? `${fmt(d.dangGiu || 0)}đ ${mo(`(${d.soDonGiu || 0} đơn chưa giao xong / đang trả hàng)`)}` : d.loiGiu ? `<span style="color:#DC2626;font-weight:400">${escHtml(d.loiGiu)}</span>` : mo('đang tính...'))
-            + (d.spGiu ? `<div style="font-size:11.5px;color:var(--text2);margin:-2px 0 4px">Shopee "Sẽ thanh toán" ${fmt(d.spGiu.tong)}đ (${d.spGiu.soDon} đơn) = chưa giao xong ${fmt(d.spGiu.chua)}đ + đang trả hàng ${fmt(d.spGiu.tra)}đ + đã giao chờ khách xác nhận ${fmt(d.spGiu.giao)}đ (${d.spGiu.soGiao} đơn — phần này Shopee ứng trước vào ví qua Quick Funds lúc ~17h hằng ngày, đơn giao hôm nay vào ví ở đợt sau). <a href="javascript:void 0" onclick="vsXemGiuSp()" style="color:#2563EB">Xem đơn</a></div>` : '') : ''}
+          ${shopee ? dong('Sàn đang giữ', d.spGiu ? `${fmt(d.dangGiu || 0)}đ ${mo(`(${d.soDonGiu || 0} đơn chưa vào ví)`)}` : d.loiGiu ? `<span style="color:#DC2626;font-weight:400">${escHtml(d.loiGiu)}</span>` : mo('đang tính...'))
+            + (d.spGiu ? `<div style="font-size:11.5px;color:var(--text2);margin:-2px 0 4px">Shopee "Sẽ thanh toán" ${fmt(d.spGiu.tong)}đ (${d.spGiu.soDon} đơn) = đã nhận Quick Funds ${fmt(d.spGiu.qfTien)}đ (${d.spGiu.soQf} đơn, 99,5% đã vào ví) + không thuộc Quick Funds ${fmt(d.spGiu.khong)}đ (${d.spGiu.soKhong} đơn hỏa tốc / Green SM / GHN thu hộ…) + chờ giao ĐVVC hoặc chờ đợt Quick Funds 17h ${fmt(d.spGiu.cho)}đ (${d.spGiu.soCho} đơn). <a href="javascript:void 0" onclick="vsXemGiuSp()" style="color:#2563EB">Xem đơn</a></div>` : '') : ''}
           ${shopee ? '' : dong('Sàn đang giữ', d.dang ? mo('đang tính...') : d.loi ? `<span style="color:#DC2626;font-weight:400">${escHtml(d.loi)}</span>` : `${fmt(d.dangGiu || 0)}đ ${mo(`(${d.soDonGiu || 0} đơn đã giao chờ sàn trả)`)}`)}
           ${dong('Số dư đầu' + (v.ngayDau ? ` (${cntDM(v.ngayDau)})` : ''), fmt(v.soDuDau || 0) + 'đ')}
           ${shopee ? dong('+ Shopee trả tiền đơn', d.tienDon != null && d.tu === k.tu ? `${fmt(d.tienDon)}đ ${mo(`(${d.soLanDon} lần, gồm Quick Funds)`)}` : d.loi ? `<span style="color:#DC2626;font-weight:400">${escHtml(d.loi)}</span>` : mo('đang tính...'))
@@ -37131,7 +37139,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v962</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v963</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -37189,7 +37197,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v962</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v963</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -37239,7 +37247,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v962</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v963</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -37256,7 +37264,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v962</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v963</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
