@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 973;
+  const APP_VERSION = 975;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -8928,7 +8928,11 @@ function lnDmChi(p) {
   if (p.thamChieu?.loai === 'khoan_vay') return 'Lãi vay';        // v921: trả nợ vay — chỉ phần lãi là chi phí
   if (p.hangMuc === 'cuoc_vc') return 'Cước vận chuyển (nhập hàng)';
   if (LN_HM_BO.includes(p.hangMuc)) return null;
-  return String(p.danhMuc || SQ_HM[p.hangMuc] || 'Chi khác').trim();
+  const dm = String(p.danhMuc || SQ_HM[p.hangMuc] || 'Chi khác').trim();
+  // v974: chỉ phí ship HỖ TRỢ KHÁCH là chi phí. Phiếu "Phí ship" ghi chú "hỗ trợ ..." -> gom vào danh mục hỗ trợ ship (được tính);
+  // các phiếu ship còn lại (ship hàng nhập, ship cát, ship cá...) giữ danh mục cũ — Admin đã tắt, không tính
+  if (/ship|vận chuyển/i.test(dm) && !/hỗ trợ/i.test(dm) && /hỗ trợ/i.test(String(p.ghiChu || ''))) return 'Hỗ trợ phí ship đơn cửa hàng';
+  return dm;
 }
 // Mặc định tính mọi danh mục chi, trừ các khoản điều chỉnh / chuyển quỹ (không phải chi phí)
 function lnTinhDm(dm) {
@@ -33265,6 +33269,30 @@ window.ldgHuy = async function(id) {
 // Đơn sàn HOÀN THÀNH = đã giao thành công và HẾT HẠN TRẢ HÀNG (ngày giao xong + 15 ngày), không bị hoàn / trả.
 // Worker ghi giaoXongLuc / hoanTatLuc / traHangDoiSoat từ mục Đối soát của KiotViet (Bán online).
 // Thưởng doanh thu đóng gói tính theo THÁNG HOÀN THÀNH của đơn.
+// v975: BẢN TỔNG ĐƠN SÀN THEO NGÀY (máy chủ — Cloud Functions luongSan): cau_hinh/lsdg_<ngày> = đơn đóng gói trong ngày,
+// cau_hinh/lsht_<ngày> = đơn hoàn thành trong ngày; mỗi đơn một dòng gọn đủ trường lương cần. cau_hinh/luong_san.tu = ngày đầu đã dựng.
+let lsMoc = null, lsMocLuc = 0;
+const lsTs = (ms) => ms == null ? null : { toDate: () => new Date(ms), toMillis: () => ms, seconds: Math.floor(ms / 1000) };
+const lsMoRong = (id, e) => ({ id, maDonSan: e.m || '', maHoaDon: e.h || '', san: e.s || '', tongTien: Number(e.t) || 0, tienHangTra: Number(e.r) || 0,
+  trangThaiGiaoMa: Number(e.g) || 0, traHangDoiSoat: e.x === true, hoanTatLuc: lsTs(e.ht), giaoXongLuc: lsTs(e.gx), thoiGianDongGoi: lsTs(e.dg),
+  nhanVienDongGoi: e.nv || '', banDongGoi: e.bn || '', ngayDat: lsTs(e.nd), _ms: { dg: e.dg, ht: e.ht } });
+async function layDonSanTheoNgay(truong, tu, den) {
+  const k = truong === 'thoiGianDongGoi' ? 'dg' : truong === 'hoanTatLuc' ? 'ht' : null;
+  if (!k) throw new Error('không có bản tổng cho ' + truong);
+  if (!lsMoc || Date.now() - lsMocLuc > 10 * 60000) { const m = await getDoc(doc(db, 'cau_hinh', 'luong_san')); lsMoc = m.exists() ? m.data() : {}; lsMocLuc = Date.now(); }
+  const tuNgay = ngayLocal(tu), denNgay = ngayLocal(den);
+  if (!lsMoc.tu || tuNgay < lsMoc.tu) throw new Error(`bản tổng bắt đầu từ ${lsMoc.tu || '(chưa dựng)'}`);
+  const ngays = [];
+  for (let d = new Date(tuNgay + 'T12:00:00'); ngayLocal(d) <= denNgay; d = new Date(d.getTime() + 86400000)) ngays.push(ngayLocal(d));
+  const tien = k === 'dg' ? 'lsdg_' : 'lsht_';
+  const sns = await Promise.all(ngays.map(n => getDoc(doc(db, 'cau_hinh', tien + n))));
+  const a = tu.getTime(), b = den.getTime(), out = [];
+  for (const sn of sns) {
+    const m = sn.exists() ? (sn.data().d || {}) : {};
+    for (const [id, e] of Object.entries(m)) { const t = e?.[k]; if (t != null && t >= a && t <= b) out.push(lsMoRong(id, e)); }
+  }
+  return out;
+}
 // v971: đọc đơn sàn theo khoảng ngày — trong một lần tính lương, cùng khoảng chỉ đọc MỘT lần rồi dùng chung
 // (trước đây đơn sàn của tháng bị đọc 4 lần: đóng gói, chưa hoàn thành, hoàn thành, doanh thu sàn). Lỗi thì báo, không đoán.
 const donSanKhoangNho = new Map();
@@ -33274,8 +33302,10 @@ function layDonSanKhoang(truong, tu, den) {
   const khoa = truong + '|' + tu.getTime() + '|' + den.getTime();
   const c = donSanKhoangNho.get(khoa);
   if (c) return c.p;
-  const p = getDocs(query(collection(db, 'don_hang_san'), where(truong, '>=', tu), where(truong, '<=', den)))
+  const docThang = () => getDocs(query(collection(db, 'don_hang_san'), where(truong, '>=', tu), where(truong, '<=', den)))
     .then(sn => sn.docs.map(d => ({ id: d.id, ...d.data() })));
+  // v975: ưu tiên bản tổng theo ngày máy chủ giữ sẵn (đọc ~1 tài liệu / ngày thay vì từng đơn); chưa có / lỗi -> đọc từng đơn như cũ
+  const p = layDonSanTheoNgay(truong, tu, den).catch(e => { console.warn('[lương] bản tổng đơn sàn:', e.message, '-> đọc từng đơn'); return docThang(); });
   donSanKhoangNho.set(khoa, { luc: bay, p });
   p.catch(() => donSanKhoangNho.delete(khoa));
   return p;
@@ -37436,7 +37466,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v973</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v975</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -37494,7 +37524,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v973</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v975</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -37544,7 +37574,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v973</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v975</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -37561,7 +37591,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v973</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v975</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
