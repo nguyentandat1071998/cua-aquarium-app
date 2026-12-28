@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 964;
+  const APP_VERSION = 965;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -2981,6 +2981,7 @@ function showApp() {
   document.getElementById('user-role').textContent = roleLabel(currentUserData.role);
   apMauVaiTro();
   setTimeout(tbBatDau, 1500);   // chuông thông báo: chạy sau khi app đã hiện
+  if (currentUserData?.role === 'admin') setTimeout(() => lnChotNen().catch(e => console.warn('[GV chốt] nền', e.message)), 90000);   // v965
   napQuyTacThuong().catch(() => {});   // mức phút trễ bỏ qua (nhãn "Trễ") theo công thức lương
   if (currentUserData.role === 'admin') {
     document.getElementById('mod-admin').style.display = 'flex';
@@ -8907,6 +8908,65 @@ async function lnTaiDoiSoat(thang) {
   ra.flat().forEach(r => { const ma = String(r.ma || '').replace(/^HD[A-Z]{2,5}_/, ''); if (!ma) return; const cu = map.get(ma); if (!cu || (cu.loai === 'chua' && r.loai === 'da')) map.set(ma, r); });
   return map;
 }
+// ===== v965: GIÁ VỐN CHỐT THEO NGÀY BÁN =====
+// Mỗi dòng hàng (đơn quầy, trả hàng, đơn sàn, hàng hoàn giữ lại, xuất hủy, dùng nội bộ) được chốt giá vốn lần đầu tính, lưu ở
+// cau_hinh/gvc_{tháng}_{0..3} (khóa: loại + mã phiếu/đơn + "|" + mã hàng). Đổi giá vốn / nhập lô mới sau đó không làm đổi lãi đơn đã bán.
+// Chốt tự động: Admin mở app (đơn tháng này, đầu tháng thêm tháng trước), trước khi sửa giá vốn, và khi xem Lợi nhuận.
+const GVC_SO_PHAN = 4;
+const gvcPhan = (k) => { let h = 0; for (let i = 0; i < k.length; i++) h = (h * 31 + k.charCodeAt(i)) >>> 0; return h % GVC_SO_PHAN; };
+async function lnNapGvChot(thang) {
+  const m = new Map();
+  const ds = await Promise.all([...Array(GVC_SO_PHAN).keys()].map(i => lnRestDoc(`cau_hinh/gvc_${thang}_${i}`, () => getDoc(doc(db, 'cau_hinh', `gvc_${thang}_${i}`))).catch(() => null)));
+  ds.forEach(s => { if (!s?.exists?.()) return; try { Object.entries(JSON.parse(s.data()?.d || '{}')).forEach(([k, v]) => m.set(k, Number(v) || 0)); } catch(e) { console.warn('[GV chốt]', e.message); } });
+  return m;
+}
+// Ghi các phần có khóa mới; đọc lại bản đang lưu trước khi ghi, khóa đã chốt (bản lưu) luôn được giữ nguyên
+async function lnLuuGvChot(thang, m, phanDoi) {
+  if (currentUserData?.role !== 'admin' || !phanDoi?.size) return;
+  const tok = await currentUser.getIdToken();
+  await Promise.all([...phanDoi].map(async i => {
+    const url = `${LN_FS}/cau_hinh/gvc_${thang}_${i}`;
+    let cu = {};
+    try { const r0 = await fetch(url, { headers: { Authorization: 'Bearer ' + tok } }); if (r0.ok) { const j0 = await r0.json(); cu = JSON.parse(j0.fields?.d?.stringValue || '{}'); } } catch(e) {}
+    const moi = {}; m.forEach((v, k) => { if (gvcPhan(k) === i) moi[k] = v; });
+    const gop = { ...moi, ...cu };
+    const r = await fetch(url, { method: 'PATCH', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fields: { d: { stringValue: JSON.stringify(gop) }, so: { integerValue: String(Object.keys(gop).length) }, luc: { timestampValue: new Date().toISOString() } } }) });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error?.message || ('HTTP ' + r.status)); }
+    Object.entries(cu).forEach(([k, v]) => m.set(k, Number(v) || 0));
+  }));
+}
+let gvcPhienDaChot = false, gvcDangChot = null;
+// Chốt nhẹ (không tính lợi nhuận): đơn / phiếu của tháng, dòng nào chưa chốt thì chốt theo giá vốn hiện tại
+function lnChotNen(thangs) {
+  if (currentUserData?.role !== 'admin') return Promise.resolve();
+  if (gvcDangChot) return gvcDangChot;
+  gvcDangChot = (async () => {
+    if (!allSKUs.length) await loadSKUs();
+    if (!daNapGiaVon) await napGiaVon();
+    const n = new Date(), a = ngayLocal(n).slice(0, 7), t = new Date(n.getFullYear(), n.getMonth() - 1, 1), b = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}`;
+    const ds = thangs || (n.getDate() <= 7 ? [b, a] : [a]);
+    const skuMa = new Map(); allSKUs.forEach(s => { if (s.sku) { if (!skuMa.has(String(s.sku)) || !s.deleted) skuMa.set(String(s.sku), s); skuMa.set(String(s.sku).toLowerCase(), skuMa.get(String(s.sku))); } });
+    const tim = (ma) => skuMa.get(String(ma || '')) || skuMa.get(String(ma || '').toLowerCase());
+    for (const thang of ds) {
+      const [nam, th] = thang.split('-').map(Number), dau = new Date(nam, th - 1, 1), cuoi = new Date(nam, th, 1);
+      const q = (col, f) => lnRest(col, [[f, '>=', dau], [f, '<', cuoi]], 10000, () => getDocs(query(collection(db, col), where(f, '>=', dau), where(f, '<', cuoi), limit(10000))));
+      const [gvc, sBL, sTra, sSan, sHuy, sDnb] = await Promise.all([lnNapGvChot(thang), q('don_ban_le', 'taoLuc'), q('phieu_tra_hang', 'taoLuc'), q('don_hang_san', 'ngayDat'), q('phieu_huy', 'createdAt'), q('phieu_dung_nb', 'createdAt')]);
+      const moi = new Set();
+      const chot = (khoa, ma) => { if (!ma) return; const k = khoa + '|' + String(ma); if (gvc.has(k)) return; const s = tim(ma), g = s ? giaVonDonVi(s) : null; if (g != null) { gvc.set(k, g); moi.add(gvcPhan(k)); } };
+      sBL.docs.forEach(x => { const d = x.data(); if (d.deleted) return; (d.dongHang || []).forEach(h => { if ((Number(h.soLuong) || 0) + (Number(h.tang) || 0)) chot('b' + x.id, h.sku); }); });
+      sTra.docs.forEach(x => { const p = x.data(); if (p.deleted) return; (p.hang || []).forEach(h => { if (Number(h.soLuong)) chot('r' + x.id, h.sku); }); });
+      sSan.docs.forEach(x => { (x.data().chiTiet || []).forEach(c => { if (Number(c.soLuong)) chot('s' + x.id, c.maHang); }); });
+      sHuy.docs.forEach(x => { const p = x.data(); if (p.deleted) return; (p.items || []).forEach(h => { if (Number(h.sl)) chot('h' + x.id, h.sku); }); });
+      sDnb.docs.forEach(x => { const p = x.data(); if (p.deleted) return; (p.items || []).forEach(h => { if (Number(h.sl)) chot('n' + x.id, h.sku); }); });
+      if (moi.size) { await lnLuuGvChot(thang, gvc, moi); console.info(`[GV chốt] ${thang}: chốt thêm, tổng ${gvc.size} dòng`); }
+    }
+    gvcPhienDaChot = true;
+  })().finally(() => { gvcDangChot = null; });
+  return gvcDangChot;
+}
+// ===== v965: TÀI KHOẢN THỬ (users.taiKhoanThu) — không vào bảng lương, không chia thưởng / khấu trừ =====
+const laTkThu = (x) => { const u = typeof x === 'string' ? (allUsersCache || []).find(y => y.id === x) : x; return !!u?.taiKhoanThu; };
 async function lnTai(thang) {
   const [nam, th] = thang.split('-').map(Number);
   const dau = new Date(nam, th - 1, 1), cuoi = new Date(nam, th, 1);
@@ -8916,6 +8976,7 @@ async function lnTai(thang) {
   if (!daNapGiaVon) await napGiaVon();
   moc('hàng hóa + giá vốn');
   const tkTra = 'Nhập hàng khách trả', tkLoi = 'Nhập hàng hoàn (giao thất bại) · hàng lỗi', hhDen = new Date(cuoi.getTime() + 150 * 86400000);
+  const pGvc = lnNapGvChot(thang).catch(e => { console.warn('[GV chốt] đọc lỗi', e.message); return new Map(); });   // v965
   const [sBL, sSan, sTra, sHuy, sDnb, sSq, sCfg, sChia, sDs, sTkTra, sTkLoi, sHh, sKqTra, sSpTn, sSpQc, sSpRut, sLz, sTt] = await Promise.all([
     lnRest('don_ban_le', [['taoLuc', '>=', dau], ['taoLuc', '<', cuoi]], 10000, () => getDocs(query(collection(db, 'don_ban_le'), where('taoLuc', '>=', dau), where('taoLuc', '<', cuoi), limit(10000)))),
     lnRest('don_hang_san', [['ngayDat', '>=', dau], ['ngayDat', '<', cuoi]], 10000, () => getDocs(query(collection(db, 'don_hang_san'), where('ngayDat', '>=', dau), where('ngayDat', '<', cuoi), limit(10000)))),
@@ -8947,6 +9008,15 @@ async function lnTai(thang) {
   allSKUs.forEach(s => { if (s.sku && !skuMa.has(String(s.sku))) { skuMa.set(String(s.sku), s); skuMa.set(String(s.sku).toLowerCase(), s); } });
   const timSku = (ma) => skuMa.get(String(ma || '')) || skuMa.get(String(ma || '').toLowerCase());
   const gv = (ma) => { const s = timSku(ma); return s ? giaVonDonVi(s) : null; };
+  // v965: giá vốn chốt theo ngày bán — dòng đã chốt dùng giá đã chốt; dòng mới chốt theo giá hiện tại rồi lưu lại
+  const gvc = await pGvc, gvcMoi = new Set(), gvcCo0 = gvc.size;
+  const gvLay = (khoa, ma, s, sl) => {
+    const k = khoa && ma && sl ? khoa + '|' + String(ma) : '';
+    if (k && gvc.has(k)) return gvc.get(k);
+    const g = s ? giaVonDonVi(s) : null;
+    if (k && g != null) { gvc.set(k, g); gvcMoi.add(gvcPhan(k)); }
+    return g;
+  };
 
   // v934: mọi số liệu ghi cả "tất cả kênh" (kq.ngay / nhom / ma) lẫn từng kênh (kq.K[kênh]) để lọc theo kênh
   const kq = { thang, kenh: {}, K: {}, ngay: {}, nhom: {}, ma: {}, thieuVon: new Map(),
@@ -8955,8 +9025,8 @@ async function lnTai(thang) {
   const KK = (k) => kq.K[k] || (kq.K[k] = { ngay: {}, nhom: {}, ma: {} });
   const congNgay = (k, d, dt, von, phi) => [kq.ngay, KK(k).ngay].forEach(g => { const o = g[d] || (g[d] = { dt: 0, von: 0, phi: 0 }); o.dt += dt; o.von += von; o.phi += phi; });
   // Ghi 1 dòng hàng vào thống kê nhóm / mã (kèm phí sàn của dòng); trả về giá vốn của dòng
-  const themDong = (k, ma, ten, sl, dt, phi = 0) => {
-    const s = ma ? timSku(ma) : null, g = s ? giaVonDonVi(s) : null;
+  const themDong = (k, ma, ten, sl, dt, phi = 0, nguonGv = '') => {
+    const s = ma ? timSku(ma) : null, g = ma ? gvLay(nguonGv, ma, s, sl) : null;
     const von = g == null ? 0 : g * sl;
     if (g == null && sl > 0) { const t = kq.thieuVon.get(ma) || { ten: s?.ten || ten || ma, sl: 0, dt: 0 }; t.sl += sl; t.dt += dt; kq.thieuVon.set(ma, t); }
     const nh = s?.nhom1 || (s?.laCombo ? 'Combo' : ma ? '(Chưa phân nhóm)' : '(Không rõ mã)');
@@ -8981,7 +9051,7 @@ async function lnTai(thang) {
     const dong = chiaDong((d.dongHang || []).map(h => ({ h,
       raw: Math.max(0, (Number(h.gia) || 0) * (Number(h.soLuong) || 0) - (Number(h.giamGia) || 0) - (Number(h.giamKM) || 0)) })), dt);
     let von = 0;
-    dong.forEach(({ h, dt: dtDong }) => { von += themDong('quay', h.sku, h.ten, (Number(h.soLuong) || 0) + (Number(h.tang) || 0), dtDong); });
+    dong.forEach(({ h, dt: dtDong }) => { von += themDong('quay', h.sku, h.ten, (Number(h.soLuong) || 0) + (Number(h.tang) || 0), dtDong, 0, 'b' + x.id); });
     if (!dong.length && dt) themDong('quay', '', '(Đơn không có dòng hàng)', 0, dt);
     const k = kenh('quay'); k.don++; k.dt += dt; k.von += von;
     congNgay('quay', ng, dt, von, 0);
@@ -8992,7 +9062,7 @@ async function lnTai(thang) {
     if (p.deleted || (p.trangThai && p.trangThai !== 'da_duyet')) return;
     const tien = Number(p.tienHoan) || 0; let von = 0;
     const hang = p.hang || [], tienDong = chiaTheo(tien, hang.map(h => Math.max(0, Number(h.tienHoan) || 0)));
-    hang.forEach((h, i) => { von -= themDong('quay', h.sku, h.ten, -(Number(h.soLuong) || 0), -tienDong[i]); });
+    hang.forEach((h, i) => { von -= themDong('quay', h.sku, h.ten, -(Number(h.soLuong) || 0), -tienDong[i], 0, 'r' + x.id); });
     if (!hang.length && tien) themDong('quay', '', '(Trả hàng không có dòng hàng)', 0, -tien);
     kq.tra.tien += tien; kq.tra.von += von; kq.tra.so++;
     const k = kenh('quay'); k.tra += tien; k.von -= von;
@@ -9051,7 +9121,7 @@ async function lnTai(thang) {
       if (hh) {   // v940: hư bỏ / mất / hàng lỗi chưa sửa xong vẫn tính giá vốn; phần nhập lại kho thì không
         const kTK = tkDon(d);
         (hh.dong || []).forEach(l => { const giu = (Number(l.hong) || 0) + (Number(l.mat) || 0) + Math.max(0, (Number(l.loi) || 0) - slNhapLai(kTK, l.ma));
-          if (giu > 0) { slGiu += giu; vonTB += themDong(kn, l.ma, l.ten, giu, 0, 0); } });
+          if (giu > 0) { slGiu += giu; vonTB += themDong(kn, l.ma, l.ten, giu, 0, 0, 'g' + d.id); } });
         if (vonTB) { const k = kenh(kn); k.von += vonTB; congNgay(kn, ng, 0, vonTB, 0); }
       }
       kq.dsThatBai.push({ k: kn, ma: maHien, goc: Number(d.tongTien) || 0, phi, coDS: !!ds, von: vonTB, slGiu, daNhan: !!hh });
@@ -9104,7 +9174,7 @@ async function lnTai(thang) {
     // v934: phí sàn của đơn chia cho từng món theo tiền hàng (đơn trả hết thì theo giá trị dòng gốc)
     const phiDong = chiaTheo(phi, dong.some(y => y.dt > 0) ? dong.map(y => y.dt) : dong.map(y => y.tt));
     let von = 0;
-    dong.forEach(({ c, sl, dt: dtDong }, i) => { von += themDong(kn, c.maHang, c.tenHang, sl, dtDong, phiDong[i]); });
+    dong.forEach(({ c, sl, dt: dtDong }, i) => { von += themDong(kn, c.maHang, c.tenHang, sl, dtDong, phiDong[i], 's' + d.id); });
     if (!dong.length && (dt || phi)) themDong(kn, '', '(Đơn không có dòng hàng)', 0, dt, phi);
     if (den) themDong(kn, '', '(Sàn đền bù)', 0, den, 0);
     const nhapLai = dong.reduce((a, y) => a + y.nhapLai, 0);
@@ -9134,7 +9204,7 @@ async function lnTai(thang) {
     const kho = typeof khoHuyCuaPhieu === 'function' && khoHuyCuaPhieu(p) === 'san' ? 'san' : 'ch';   // v934: tách Kho Cửa hàng / Kho Online
     kq.huy.soKho[kho]++;
     (p.items || []).forEach(h => {
-      const sl = Number(h.sl) || 0, g = gv(h.sku), von = (g != null ? g : (Number(h.gia) || 0)) * sl;
+      const sl = Number(h.sl) || 0, g = gvLay('h' + x.id, h.sku, timSku(h.sku), sl), von = (g != null ? g : (Number(h.gia) || 0)) * sl;
       kq.huy.von += von; kq.huy.kho[kho] += von;
       const s = timSku(h.sku), nh = s?.nhom1 || '(Chưa phân nhóm)';
       kq.huy.theo[nh] = (kq.huy.theo[nh] || 0) + von;
@@ -9145,7 +9215,7 @@ async function lnTai(thang) {
     const p = x.data();
     if (p.deleted || p.trangThai !== 'da_duyet') return;
     kq.dnb.so++;
-    (p.items || []).forEach(h => { const g = gv(h.sku); if (g != null) kq.dnb.von += g * (Number(h.sl) || 0); });
+    (p.items || []).forEach(h => { const g = gvLay('n' + x.id, h.sku, timSku(h.sku), Number(h.sl) || 0); if (g != null) kq.dnb.von += g * (Number(h.sl) || 0); });
   });
   // 6. Chi phí sổ quỹ (phiếu chi còn hiệu lực)
   const themChi = (id, p, tien, phanBo) => {
@@ -9171,6 +9241,8 @@ async function lnTai(thang) {
     themChi(x.id, p, k === n - 1 ? cuoi : moi, `${k + 1}/${n}`);
   });
   else kq.chiaLoi = true;
+  kq.gvc = { co: gvcCo0, moi: gvc.size - gvcCo0 };   // v965
+  if (gvcMoi.size) lnLuuGvChot(thang, gvc, gvcMoi).then(() => console.info(`[GV chốt] ${thang}: chốt thêm ${gvc.size - gvcCo0} dòng`)).catch(e => console.warn('[GV chốt] lưu lỗi', e.message));
   moc('xong');
   return kq;
 }
@@ -18594,11 +18666,14 @@ function tenNguoiTaoDon(d) {
 }
 // Tỷ lệ doanh thu của một đơn tính cho một người (người tạo giữ phần còn lại)
 function tyLeChiaDon(d, uid) {
-  const ct = d?.chiaThuong || [];
+  // v965: tài khoản thử không nhận phần chia; phần của họ trả về người tạo đơn (người tạo là tài khoản thử thì chia lại cho người cùng tư vấn)
+  if (laTkThu(uid)) return 0;
+  const ct = (d?.chiaThuong || []).filter(c => c.uid && !laTkThu(c.uid));
   const chia = ct.reduce((a, c) => a + (Number(c.pt) || 0), 0);
   if (d?.nguoiBan?.uid === uid) return Math.max(0, 100 - chia) / 100;
   const c = ct.find(x => x.uid === uid);
-  return c ? (Number(c.pt) || 0) / 100 : 0;
+  if (!c) return 0;
+  return d?.nguoiBan?.uid && laTkThu(d.nguoiBan.uid) && chia > 0 ? (Number(c.pt) || 0) / chia : (Number(c.pt) || 0) / 100;
 }
 
 window.bhDatGhiChu = function(v) { const p = bhPhieuHienTai(); if (!p) return; p.ghiChu = String(v || '').slice(0, 300); bhLuu(); };
@@ -21749,6 +21824,7 @@ window.htLayGiaVonKV = async function(apDung) {
   try {
     if (apDung && htGVKV) {
       if (!await hoiXacNhan(`Đặt giá vốn trong app theo KiotViet cho ${htGVKV.length} mã?`)) return;
+      ghi('Đang chốt giá vốn các đơn đã bán...'); try { await lnChotNen(); } catch(e) { console.warn('[GV chốt]', e.message); }   // v965
       for (let i = 0; i < htGVKV.length; i += 400) {
         const b = writeBatch(db);
         htGVKV.slice(i, i + 400).forEach(x => b.set(doc(db, 'gia_von', x.ma), { giaVon: x.kv, suaLuc: serverTimestamp(), nguon: 'kiotviet' }));
@@ -25470,6 +25546,7 @@ async function napGiaVon() {
 async function luuGiaVon(maSku, giaVon) {
   if (!maSku) return;
   if (daNapGiaVon && traGiaVon(maSku) != null && Number(traGiaVon(maSku)) === (Number(giaVon) || 0)) return;   // giá không đổi: giữ lô giá cũ/mới
+  if (!gvcPhienDaChot && currentUserData?.role === 'admin') { try { await lnChotNen(); } catch(e) { console.warn('[GV chốt] trước khi sửa giá vốn', e.message); } }   // v965
   try {
     await setDoc(doc(db, 'gia_von', maSku), { giaVon: Number(giaVon) || 0, suaLuc: serverTimestamp() });
     bangLoGia.delete(String(maSku).trim());   // sửa tay giá vốn = bỏ lô giá cũ
@@ -33493,7 +33570,7 @@ async function tinhLuongTatCa(thang) {
     if (!theoNguoi.has(uid)) {
       const u = allUsersCache.find(x => x.id === uid);
       // Bỏ qua tài khoản đã xóa và Admin (không hưởng lương theo bảng này)
-      if (!u || u.role === 'admin' || u.disabled) { theoNguoi.set(uid, null); return null; }
+      if (!u || u.role === 'admin' || u.disabled || u.taiKhoanThu) { theoNguoi.set(uid, null); return null; }   // v965: bỏ tài khoản thử
       const vt = allVaiTro.find(v => v.id === u.vaiTroId);
       theoNguoi.set(uid, {
         uid, ten: u.hoTen || u.ten || u.email || '(không rõ)',
@@ -34482,6 +34559,7 @@ function nvVeForm(u) {
       <div class="field" style="flex:1"><label>Vai trò</label><button class="bh-chon-tt" id="nvf-vt" style="width:100%;font-weight:600" onclick="nvChonVaiTro()">${escHtml(nvForm.vaiTroId === '__admin' ? 'Admin' : (allVaiTro.find(x => x.id === nvForm.vaiTroId)?.ten || 'Chưa gán vai trò'))}</button></div>
       <div class="field" style="flex:1" id="nvf-cb-wrap"><label>Cấp bậc lương</label><button class="bh-chon-tt" id="nvf-cb" style="width:100%;font-weight:600" onclick="nvChonCapBac()">${escHtml(capBacHieuLuc(nvForm.luongCfg || {}, { vaiTroId: nvForm.vaiTroId, capBac: nvForm.capBac }) || 'Mặc định')}</button></div>
     </div>
+    <label style="display:flex;gap:8px;align-items:center;margin:6px 0 4px;font-size:13px;cursor:pointer"><input type="checkbox" id="nvf-thu" ${u?.taiKhoanThu ? 'checked' : ''} style="width:18px;height:18px;margin:0"> Tài khoản thử — không tính lương, không chia thưởng / khấu trừ</label>
     ${moi ? '' : `<div style="display:flex;gap:8px;margin-top:4px">
       <button class="btn-xs" onclick="capLaiMatKhau('${u.id}','${v(u.ten || u.email)}')">Cấp lại mật khẩu</button>
       <button class="btn-xs danger" onclick="document.getElementById('nv-form-modal').style.display='none';xoaTaiKhoan('${u.id}','${v(u.ten || u.email)}')">Xóa tài khoản</button></div>`}`,
@@ -34530,7 +34608,7 @@ window.nvLuu = async function() {
   const hoTen = g('nvf-hoten'), tenGoi = g('nvf-ten');
   if (!hoTen) { showToast('Nhập họ tên', true); return; }
   const hoSo = { hoTen, ten: tenGoi || hoTen, ngaySinh: g('nvf-ns'), ngayVaoLam: g('nvf-nvl'), sdt: g('nvf-sdt'),
-    capBac: nvForm.vaiTroId === '__admin' ? '' : capBacHieuLuc(nvForm.luongCfg || {}, { vaiTroId: nvForm.vaiTroId, capBac: nvForm.capBac }) };
+    capBac: nvForm.vaiTroId === '__admin' ? '' : capBacHieuLuc(nvForm.luongCfg || {}, { vaiTroId: nvForm.vaiTroId, capBac: nvForm.capBac }), taiKhoanThu: !!document.getElementById('nvf-thu')?.checked };
   const cccd = g('nvf-cccd').replace(/\s/g, '');
   if (cccd && !/^\d{9}$|^\d{12}$/.test(cccd)) { showToast('Số CCCD phải có 12 số (CMND cũ 9 số)', true); return; }
   const hoSoRieng = { cccd, diaChiThuongTru: g('nvf-dctt'), choOHienNay: g('nvf-choo'), suaLuc: serverTimestamp() };
@@ -37146,7 +37224,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v964</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v965</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -37204,7 +37282,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v964</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v965</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -37254,7 +37332,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v964</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v965</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -37271,7 +37349,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v964</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v965</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
