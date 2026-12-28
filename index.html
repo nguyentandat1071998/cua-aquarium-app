@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 976;
+  const APP_VERSION = 977;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -8972,6 +8972,28 @@ function baoChamTran(ten, so, gioiHan) {
   return true;
 }
 const lnTranDs = new Set();   // các nguồn của báo cáo Lợi nhuận chạm giới hạn trong lần tính gần nhất
+// v977: đơn sàn của tháng đọc từ bản tổng theo NGÀY ĐẶT máy chủ giữ sẵn (cau_hinh/lnsd_<ngày>, Cloud Functions luongSan):
+// ~31 tài liệu thay vì ~5.600 đơn. Trả về đúng dạng như truy vấn cũ ({ docs: [{ id, data() }] }) nên phần tính không đổi.
+async function lnDonSanThang(dau, cuoi) {
+  if (!lsMoc || Date.now() - lsMocLuc > 10 * 60000) { const m = await getDoc(doc(db, 'cau_hinh', 'luong_san')); lsMoc = m.exists() ? m.data() : {}; lsMocLuc = Date.now(); }
+  const tuNgay = ngayLocal(dau), denNgay = ngayLocal(new Date(cuoi.getTime() - 1));
+  if (!lsMoc.tuLN || tuNgay < lsMoc.tuLN) throw new Error(`bản tổng Lợi nhuận bắt đầu từ ${lsMoc.tuLN || '(chưa dựng)'}`);
+  const ngays = [];
+  for (let d = new Date(tuNgay + 'T12:00:00'); ngayLocal(d) <= denNgay; d = new Date(d.getTime() + 86400000)) ngays.push(ngayLocal(d));
+  const sns = await Promise.all(ngays.map(n => getDoc(doc(db, 'cau_hinh', 'lnsd_' + n))));
+  const a = dau.getTime(), b = cuoi.getTime(), docs = [];
+  for (const sn of sns) {
+    const m = sn.exists() ? (sn.data().d || {}) : {};
+    for (const [id, e] of Object.entries(m)) {
+      if (!(e?.nd >= a && e.nd < b)) continue;
+      const data = { maDonSan: e.m || '', ngayDat: lsTs(e.nd), san: e.s || '', tongTien: Number(e.t) || 0, tienHangTra: Number(e.r) || 0, trangThaiGiaoMa: Number(e.g) || 0,
+        trangThaiGiao: e.tg || '', trangThaiDatHang: e.td || '', trangThaiHoaDon: e.th || '', ...(e.p == null ? {} : { phiSanTong: e.p }), gvChot: e.gv || {},
+        chiTiet: (e.c || []).map(c => ({ maHang: c[0], tenHang: c[1], soLuong: c[2], soLuongTra: c[3], donGia: c[4], ...(c[5] == null ? {} : { thanhTien: c[5] }) })) };
+      docs.push({ id, data: () => data });
+    }
+  }
+  return { docs, size: docs.length };
+}
 async function lnRest(col, dk, lim, duPhong) {
   try {
     const tok = await currentUser.getIdToken();
@@ -9137,7 +9159,7 @@ async function lnTai(thang) {
   const pGvc = lnNapGvChot(thang).catch(e => { console.warn('[GV chốt] đọc lỗi', e.message); return new Map(); });   // v965
   const [sBL, sSan, sTra, sHuy, sDnb, sSq, sCfg, sChia, sDs, sTkTra, sTkLoi, sHh, sKqTra, sSpTn, sSpQc, sSpRut, sLz, sTt] = await Promise.all([
     lnRest('don_ban_le', [['taoLuc', '>=', dau], ['taoLuc', '<', cuoi]], 10000, () => getDocs(query(collection(db, 'don_ban_le'), where('taoLuc', '>=', dau), where('taoLuc', '<', cuoi), limit(10000)))),
-    lnRest('don_hang_san', [['ngayDat', '>=', dau], ['ngayDat', '<', cuoi]], 10000, () => getDocs(query(collection(db, 'don_hang_san'), where('ngayDat', '>=', dau), where('ngayDat', '<', cuoi), limit(10000)))),
+    lnDonSanThang(dau, cuoi).catch(e => { console.warn('[LN] bản tổng đơn sàn:', e.message, '-> đọc từng đơn'); return lnRest('don_hang_san', [['ngayDat', '>=', dau], ['ngayDat', '<', cuoi]], 10000, () => getDocs(query(collection(db, 'don_hang_san'), where('ngayDat', '>=', dau), where('ngayDat', '<', cuoi), limit(10000)))); }),   // v977
     lnRest('phieu_tra_hang', [['taoLuc', '>=', dau], ['taoLuc', '<', cuoi]], 3000, () => getDocs(query(collection(db, 'phieu_tra_hang'), where('taoLuc', '>=', dau), where('taoLuc', '<', cuoi), limit(3000)))),
     lnRest('phieu_huy', [['createdAt', '>=', dau], ['createdAt', '<', cuoi]], 3000, () => getDocs(query(collection(db, 'phieu_huy'), where('createdAt', '>=', dau), where('createdAt', '<', cuoi), limit(3000)))),
     lnRest('phieu_dung_nb', [['createdAt', '>=', dau], ['createdAt', '<', cuoi]], 3000, () => getDocs(query(collection(db, 'phieu_dung_nb'), where('createdAt', '>=', dau), where('createdAt', '<', cuoi), limit(3000)))),
@@ -37470,7 +37492,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v976</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v977</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -37528,7 +37550,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v976</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v977</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -37578,7 +37600,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v976</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v977</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -37595,7 +37617,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v976</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v977</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
