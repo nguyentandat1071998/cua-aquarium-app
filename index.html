@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 972;
+  const APP_VERSION = 973;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -2569,12 +2569,18 @@ function showLogin(msg = '') {
 // ===== THÔNG BÁO (chuông cạnh tên) =====
 // Máy chủ đếm phiếu chờ duyệt / phiếu tạm theo ĐÚNG quyền của người xem (không có quyền duyệt thì không hiện).
 let tbDuLieu = null, tbHen = null, tbDangTai = false, tbSoKN = null, tbSoVS = null;
+let tbCheDoDay = false, tbBanChuong = null, tbVS = [], tbHuyNghe = null, tbHuyNgheVS = null, tbHenHuy = null;   // v973: chuông kiểu đẩy
 async function tbTai() {
+  if (tbCheDoDay) { tbGhep(); return; }   // v973: chuông kiểu đẩy -> không hỏi máy chủ
   if (!currentUser || tbDangTai) return;
   tbDangTai = true;
   try {
     const kq = await goiWorkerAdmin('thong-bao', {});
-    if (kq.success) {
+    if (kq.success) tbApDung(kq);
+  } catch(e) {} finally { tbDangTai = false; }
+}
+function tbApDung(kq) {
+    {
       // Video mở hàng trả mới (chỉ Admin nhận): báo nổi khi có thêm
       const kn = (kq.nhom || []).find(x => x.khoa === 'knvideo'), soKN = kn?.so || 0;
       if (tbSoKN !== null && soKN > tbSoKN && kn?.ds?.[0]) {
@@ -2592,7 +2598,82 @@ async function tbTai() {
       tbSoVS = soVS;
       tbDuLieu = kq; tbVeSo(); if (document.getElementById('tb-khung')) tbVeKhung();
     }
-  } catch(e) {} finally { tbDangTai = false; }
+}
+// ===== v973: CHUÔNG KIỂU ĐẨY =====
+// Máy chủ (Cloud Functions) giữ sẵn bản chuông ở cau_hinh/chuong: phiếu nào vào / ra trạng thái chờ xử lý thì máy chủ
+// tính lại đúng nhóm đó. App chỉ NGHE tài liệu này — có thay đổi Firestore đẩy về ngay, không còn hỏi máy chủ mỗi 5 phút.
+// Lọc theo quyền người xem y như máy chủ cũ (thong-bao). Lỗi / chưa có bản chuông -> tự quay về cách hỏi cũ.
+const tbLuc = (v) => v?.toDate ? v.toDate().toISOString() : (v?.seconds ? new Date(v.seconds * 1000).toISOString() : (v || null));
+const tbLaAdmin = () => currentUserData?.role === 'admin';
+const tbKhoNhap = () => ['ch', 'san'].filter(k => tbLaAdmin() || coQuyen('nh_kho_' + k));
+const TB_NHOM = [
+  ['xuat', 'Phiếu xuất hủy chờ duyệt', 'hanghoa/xuat', () => coQuyen('xh_duyet')],
+  ['dungnb', 'Phiếu dùng nội bộ chờ duyệt', 'hanghoa/dungnb', () => coQuyen('dn_duyet')],
+  ['layout', 'Phiếu layout chờ duyệt', 'hanghoa/tonkho', () => coQuyen('hh_layout_duyet')],
+  ['kiemkho', 'Phiếu kiểm kho chờ duyệt', 'hanghoa/kiemkho', () => coQuyen('kk_duyet'), (x) => x.kho !== 'san' || coQuyen('hh_kho_san')],
+  ['tra', 'Phiếu trả hàng chờ duyệt', 'cuahang/donbanle', () => coQuyen('dbl_duyettra')],
+  ['soquy', 'Phiếu chi chờ duyệt', 'soquy', () => coQuyen('sq_duyet')],
+  ['hoan', 'Đơn hoàn chờ duyệt', 'santmdt/hanghoan', () => coQuyen('tmdt_hoantra_duyet')],
+  ['taixe', 'Đơn hỏa tốc cần tìm lại tài xế', 'santmdt/donhang', () => coQuyen('tmdt_donhang')],
+  ['donhuy', 'Đơn hủy chờ chấp nhận', 'santmdt/donhang', () => coQuyen('tmdt_donhang')],
+  ['knvideo', 'Video mở hàng trả mới', 'santmdt/hanghoan', tbLaAdmin],
+  ['dcsua', 'Phiếu cọc chờ duyệt sửa', 'cuahang/datcoc/sua', tbLaAdmin],
+  ['dchuy', 'Phiếu cọc chờ duyệt hủy', 'cuahang/datcoc/huy', tbLaAdmin],
+  ['hhke', 'Hàng trả đã nhập kho — chờ xác nhận', 'santmdt/hanghoan', () => coQuyen('hh_ke')],
+  ['nhaptam', () => coQuyen('nh_duyet') ? 'Phiếu nhập kho tạm (chờ điền giá & lưu)' : 'Phiếu nhập kho tạm của bạn', 'hanghoa/nhaphang',
+    () => coQuyen('nhaphang') || coQuyen('nh_duyet') || tbKhoNhap().length,
+    (x) => coQuyen('nh_duyet') ? (tbLaAdmin() || tbKhoNhap().includes(x.kho === 'ch' ? 'ch' : 'san')) : x.uid === currentUser?.uid]
+];
+function tbGhep() {
+  if (!tbCheDoDay) return;
+  const d = tbBanChuong || {}, nhom = [];
+  for (const [khoa, ten, mo, duoc, loc] of TB_NHOM) {
+    const g = d[khoa]; if (!g || !coQuyen('tb_' + khoa)) continue;
+    try { if (!duoc()) continue; } catch(e) { continue; }
+    let ds = Array.isArray(g.ds) ? g.ds : [];
+    if (loc) ds = ds.filter(x => { try { return loc(x); } catch(e) { return false; } });
+    const so = loc ? ds.length : (Number(g.so) || ds.length);
+    if (!so) continue;
+    nhom.push({ khoa, ten: typeof ten === 'function' ? ten() : ten, mo, so, ds: ds.slice(0, 6) });
+  }
+  if (tbVS.length) nhom.push({ khoa: 'nhacvs', ten: '−1 sao vệ sinh', mo: 'vesinh-cua-toi', so: tbVS.length,
+    ds: tbVS.map(x => ({ id: x.id, ma: x.id, nguoi: `Bị nhắc dơ ${String(x.ngay || '').split('-').reverse().slice(0, 2).join('/')}${x.lyDo ? ' · ' + x.lyDo : ''}`.slice(0, 120), luc: tbLuc(x.luc) }))
+      .sort((a, b) => String(b.luc || '').localeCompare(String(a.luc || ''))).slice(0, 6) });
+  tbApDung({ success: true, tong: nhom.reduce((a, g) => a + g.so, 0), nhom });
+}
+function tbVeCachCu(lyDo) {
+  tbCheDoDay = false;
+  console.warn('[chuông] dùng cách hỏi máy chủ 5 phút:', lyDo);
+  tbTai(); clearInterval(tbHen);
+  tbHen = setInterval(() => { if (document.visibilityState === 'visible') tbTai(); }, 300000);
+}
+function tbNgheChuong() {
+  try { tbHuyNghe?.(); tbHuyNgheVS?.(); } catch(e) {}
+  clearInterval(tbHen); clearInterval(tbHenHuy);
+  tbHuyNghe = onSnapshot(doc(db, 'cau_hinh', 'chuong'), (sn) => {
+    if (!sn.exists() || !sn.data()?.phienBan) { tbVeCachCu('chưa có bản chuông'); return; }
+    if (!tbCheDoDay) { tbCheDoDay = true; clearInterval(tbHen); tbHen = null; }
+    tbBanChuong = sn.data(); tbGhep();
+  }, (e) => tbVeCachCu(e.message));
+  // Nhắc vệ sinh của chính mình: nghe thẳng (chỉ đọc khi có thay đổi)
+  tbHuyNgheVS = onSnapshot(query(collection(db, 'khau_tru'), where('uid', '==', currentUser.uid), where('loai', '==', 'nhac_ve_sinh')), (sn) => {
+    const moc = ngayLocal(new Date(Date.now() - 40 * 86400000));
+    tbVS = sn.docs.map(d => ({ id: d.id, ...d.data() })).filter(x => !x.huy && !x.daXem && String(x.ngay || '') >= moc);
+    tbGhep();
+  }, (e) => console.warn('[chuông] nhắc vệ sinh:', e.message));
+  // Yêu cầu hủy phải hỏi sàn (sàn không tự báo): trước đây chuông hỏi giúp — nay hỏi riêng 5 phút / lần cho người xử lý đơn
+  if (coQuyen('tmdt_donhang') && (coQuyen('tb_donhuy') || coQuyen('tb_taixe'))) {
+    tbHenHuy = setInterval(() => {
+      if (document.hidden || !currentUser || Date.now() - lanHoiYeuCauHuy < 5 * 60000) return;
+      lanHoiYeuCauHuy = Date.now(); goiWorkerAdmin('kiem-yeu-cau-huy', {}).catch(() => {});
+    }, 60000);
+  }
+  // Admin: mỗi ngày nhờ máy chủ tính lại toàn bộ chuông một lần (tự kiểm, phòng sót)
+  if (tbLaAdmin()) {
+    let c = 0; try { c = Number(localStorage.getItem('chuongLamMoi')) || 0; } catch(e) {}
+    if (Date.now() - c > 20 * 3600000) setDoc(doc(db, 'cau_hinh', 'chuong_lam_moi'), { luc: serverTimestamp(), boi: currentUser.uid })
+      .then(() => { try { localStorage.setItem('chuongLamMoi', String(Date.now())); } catch(e) {} }).catch(e => console.warn('[chuông] làm mới:', e.message));
+  }
 }
 // ===== LỊCH HẸN (chỉ Admin: việc cá nhân + việc cửa hàng, xem theo tháng / sắp tới) =====
 let lhDs = [], lhDaTai = false, lhThang = null, lhChe = 'saptoi', lhLoc = 'tat', lhChonNgay = '', lhSua = null;
@@ -2962,11 +3043,9 @@ document.addEventListener('click', () => document.getElementById('tb-khung')?.re
 function tbBatDau() {
   lhBatDau();
   tbVeSo();
-  tbTai();
-  clearInterval(tbHen);
-  tbHen = setInterval(() => { if (document.visibilityState === 'visible') tbTai(); }, 300000);   // v971: 5 phút (đơn hủy / tài xế máy chủ vốn chỉ làm mới 5 phút)
+  tbNgheChuong();   // v973: chuông kiểu đẩy (lỗi thì tự quay về cách hỏi 5 phút)
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && currentUser) tbTai(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && currentUser && !tbCheDoDay) tbTai(); });
 
 function showApp() {
   const elLogin = document.getElementById('screen-login');
@@ -37357,7 +37436,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v972</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v973</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -37415,7 +37494,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v972</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v973</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -37465,7 +37544,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v972</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v973</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -37482,7 +37561,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v972</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v973</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
