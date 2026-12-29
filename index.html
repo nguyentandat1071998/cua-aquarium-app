@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 984;
+  const APP_VERSION = 985;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -15685,6 +15685,7 @@ window.khLuuForm = async function(id) {
 // ==========================================================================
 let thDon = null;
 let thSoLuongTra = {};
+let thDangGui = false;   // v985: chống bấm Xác nhận 2 lần
 
 window.moTraHang = function(idDon) {
   if (!coQuyen('dbl_trahang')) { showToast('Bạn không có quyền tạo phiếu trả hàng', true); return; }
@@ -15713,6 +15714,12 @@ function veKhungTraHang() {
   for (const lan of (d.lanTra || [])) {
     for (const x of (lan.hang || [])) daTraTruoc[x.sku] = (daTraTruoc[x.sku] || 0) + x.soLuong;
   }
+  // v985: phiếu trả đang chờ duyệt của đơn này cũng trừ ra — tránh tạo 2 phiếu cho cùng số hàng
+  const choDuyet = {};
+  for (const p of (ddbPhieuTraCho || [])) {
+    if (p.idDonBanLe !== d.id || p.trangThai !== 'cho_duyet') continue;
+    for (const x of (p.hang || [])) choDuyet[x.sku] = (choDuyet[x.sku] || 0) + x.soLuong;
+  }
 
   let tienHoan = 0;
   for (const h of (d.dongHang || [])) {
@@ -15735,7 +15742,7 @@ function veKhungTraHang() {
 
       <div style="flex:1;overflow-y:auto;padding:12px 14px">
         ${(d.dongHang || []).map(h => {
-          const conLai = h.soLuong - (daTraTruoc[h.sku] || 0);
+          const conLai = h.soLuong - (daTraTruoc[h.sku] || 0) - (choDuyet[h.sku] || 0);
           const dangTra = Number(thSoLuongTra[h.sku]) || 0;
           return `
           <div style="border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:8px;
@@ -15743,7 +15750,7 @@ function veKhungTraHang() {
             <div style="font-weight:600;font-size:14px">${escHtml(h.ten)}</div>
             <div style="font-size:11px;color:var(--text2)">
               ${escHtml(h.sku)} · ${fmt(h.gia)}đ · đã bán ${h.soLuong}
-              ${daTraTruoc[h.sku] ? ` · đã trả ${daTraTruoc[h.sku]}` : ''}
+              ${daTraTruoc[h.sku] ? ` · đã trả ${daTraTruoc[h.sku]}` : ''}${choDuyet[h.sku] ? ` · <b style="color:#B45309">chờ duyệt ${choDuyet[h.sku]}</b>` : ''}
             </div>
             ${conLai > 0 ? `
             <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
@@ -15753,7 +15760,7 @@ function veKhungTraHang() {
                 onchange="thDatSL('${escHtml(h.sku)}',this.value,${conLai})"
                 style="width:56px;padding:7px;text-align:center;font-size:15px;font-weight:600">
               <button class="btn-xs" style="width:34px" onclick="thDoiSL('${escHtml(h.sku)}',1,${conLai})">+</button>
-            </div>` : '<div style="font-size:12px;color:var(--text2);margin-top:6px">Đã trả hết</div>'}
+            </div>` : `<div style="font-size:12px;color:var(--text2);margin-top:6px">${choDuyet[h.sku] ? 'Đã có phiếu trả đang chờ duyệt' : 'Đã trả hết'}</div>`}
           </div>`;
         }).join('')}
       </div>
@@ -15804,7 +15811,23 @@ window.xacNhanTraHang = async function() {
 
   // Nhân viên chỉ tạo phiếu tạm — quản lý duyệt mới thực sự sửa hóa đơn và
   // cộng kho. Tránh nhân viên tự hoàn tiền rồi không ai kiểm tra.
+  if (thDangGui) return;
+  thDangGui = true;
   try {
+    // v985: đọc lại đơn + phiếu chờ duyệt mới nhất — đã có phiếu cho số hàng này thì không tạo thêm
+    let cho = [];
+    try { const s0 = await getDocs(query(collection(db, 'phieu_tra_hang'), where('idDonBanLe', '==', d.id), where('trangThai', '==', 'cho_duyet'))); cho = s0.docs.map(x => x.data()); }
+    catch(e0) { const s0 = await getDocs(query(collection(db, 'phieu_tra_hang'), where('nguoiTao.uid', '==', currentUser.uid), limit(200))); cho = s0.docs.map(x => x.data()).filter(p => p.idDonBanLe === d.id && p.trangThai === 'cho_duyet'); }
+    let lanTra = d.lanTra || [];
+    try { const dS = await getDoc(doc(db, 'don_ban_le', d.id)); if (dS.exists()) lanTra = dS.data().lanTra || []; } catch(e1) {}
+    const daCo = {};
+    [...lanTra, ...cho].forEach(l => (l.hang || []).forEach(x => { daCo[x.sku] = (daCo[x.sku] || 0) + (Number(x.soLuong) || 0); }));
+    const qua = hang.filter(x => { const h = (d.dongHang || []).find(y => y.sku === x.sku); return x.soLuong > (h ? h.soLuong : 0) - (daCo[x.sku] || 0); });
+    if (qua.length) {
+      alert(`Không tạo phiếu: ${cho.length ? 'đơn này đã có phiếu trả đang chờ duyệt' : 'hàng đã trả hết'} (${qua.map(x => x.ten).join(', ')}).\n\nXem ở danh sách phiếu trả hàng bên dưới.`);
+      dongTraHang(); await napDonDaBan(); await ddbLamMoiSauTra();
+      return;
+    }
     await addDoc(collection(db, 'phieu_tra_hang'), {
       idDonBanLe: d.id,
       maDon: d.maDon,
@@ -15821,7 +15844,7 @@ window.xacNhanTraHang = async function() {
     await ddbLamMoiSauTra();
   } catch(e) {
     alert('Lỗi tạo phiếu trả: ' + e.message);
-  }
+  } finally { thDangGui = false; }
 };
 
 // ===== DUYỆT PHIẾU TRẢ HÀNG =====
@@ -15833,6 +15856,24 @@ window.duyetPhieuTra = async function(idPhieu) {
   if (!snap.exists()) return;
   const p = snap.data();
   if (p.trangThai !== 'cho_duyet') { showToast('Phiếu này đã xử lý rồi', true); return; }
+  // v985: hàng trong phiếu đã được trả ở phiếu khác (phiếu tạo trùng) -> không xử lý hóa đơn / kho, đề nghị từ chối
+  try {
+    const dS0 = await getDoc(doc(db, 'don_ban_le', p.idDonBanLe));
+    if (dS0.exists()) {
+      const d0 = dS0.data(), daTra = {};
+      (d0.lanTra || []).forEach(l => (l.hang || []).forEach(x => { daTra[x.sku] = (daTra[x.sku] || 0) + (Number(x.soLuong) || 0); }));
+      const qua = (p.hang || []).filter(x => { const h = (d0.dongHang || []).find(y => y.sku === x.sku); return x.soLuong > (h ? h.soLuong : 0) - (daTra[x.sku] || 0); });
+      if (d0.daHuy || qua.length) {
+        if (await hoiXacNhan(`Hàng trong phiếu này đã được trả trước đó (${d0.daHuy ? 'hóa đơn đã hủy' : qua.map(x => x.ten + ' ×' + x.soLuong).join(', ')}) — có thể là phiếu tạo trùng. Không thể duyệt.\n\nĐánh dấu phiếu này là Từ chối (trùng phiếu)?`)) {
+          await updateDoc(doc(db, 'phieu_tra_hang', idPhieu), { trangThai: 'tu_choi', lyDoTuChoi: 'Trùng phiếu — hàng đã trả hết',
+            nguoiDuyet: { uid: currentUser.uid, ten: currentUserData?.ten || '' }, duyetLuc: serverTimestamp() });
+          showToast('Đã từ chối phiếu trùng');
+          await napDonDaBan(); await ddbLamMoiSauTra();
+        }
+        return;
+      }
+    }
+  } catch(e) { console.warn('[duyệt trả] kiểm tra trùng:', e.message); }
 
   if (!await hoiXacNhan(`Duyệt trả ${p.hang.length} mã · hoàn ${fmt(p.tienHoan)}đ?\n\n`
     + p.hang.map(x => `· ${x.ten} ×${x.soLuong}`).join('\n')
@@ -37556,7 +37597,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v984</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v985</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -37614,7 +37655,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v984</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v985</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -37664,7 +37705,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v984</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v985</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -37681,7 +37722,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v984</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v985</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
