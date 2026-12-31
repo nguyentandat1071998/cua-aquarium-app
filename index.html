@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 988;
+  const APP_VERSION = 989;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -26050,36 +26050,53 @@ function apGiaVonTuBoNho() {
 // KHÔNG chặn trước theo vai trò: loadSKUs() có thể chạy trước khi app biết
 // người dùng là ai, chặn sớm sẽ khiến Admin không có giá vốn.
 // Cứ thử đọc — Firestore tự từ chối nếu không đủ quyền, bắt lỗi là xong.
-async function napGiaVon() {
+// v989: KHÔNG đi qua bộ nhớ đệm chung của app nữa (bộ đệm lớn + mở nhiều tab thì phải chờ 20-60 giây). Bản giá vốn gọn lưu riêng trên máy
+// -> hiện ngay, rồi đọc thẳng máy chủ các mã vừa đổi (~0,3 giây). Quá 20 giờ / chưa có bản lưu thì đọc đủ (~0,5 giây).
+// Nơi nào cũng chờ CHUNG một lượt nạp: trước đây mở Lợi nhuận lúc giá vốn chưa về thì tính luôn với giá vốn trống.
+let pNapGiaVon = null;
+function napGiaVon() {
+  if (!pNapGiaVon) pNapGiaVon = napGiaVonThat().catch(e => console.warn('[giá vốn]', e.message)).finally(() => { if (currentUser) daNapGiaVon = true; pNapGiaVon = null; });
+  return pNapGiaVon;
+}
+const gvKhoaMay = () => `gvbn_v1_${currentUser?.uid || 'x'}`;
+function gvDocMay() { try { const m = JSON.parse(localStorage.getItem(gvKhoaMay()) || 'null'); return m?.ts && m.d && Object.keys(m.d).length ? m : null; } catch(e) { return null; } }
+function gvGhiMay(m) { try { if (m) localStorage.setItem(gvKhoaMay(), JSON.stringify(m)); else localStorage.removeItem(gvKhoaMay()); } catch(e) {} }
+async function gvDocMayChu(ts) {   // ts: chỉ các mã đổi từ mốc này; 0 = đọc đủ
+  const tok = await currentUser.getIdToken(), ngat = new AbortController(), hen = setTimeout(() => ngat.abort(), 12000);
   try {
-    daNapGiaVon = true;   // đánh dấu trước: không đủ quyền thì cũng không thử lại liên tục
-    const bangGV = await dongBoMotLan('gia_von', (w) => query(collection(db, 'gia_von'), ...w));
-    const snap = { docs: [...bangGV].map(([id, x]) => ({ id, data: () => x })) };
-    // Dựng bảng tra chịu được ba kiểu lệch thường gặp:
-    //   - mã tài liệu khác trường sku (bản ghi cũ dùng id tự sinh)
-    //   - khác hoa/thường
-    //   - có khoảng trắng thừa
-    const bang = new Map();
-    snap.docs.forEach(d => {
-      const gt = Number(d.data()?.giaVon) || 0;
-      const khoa = String(d.id).trim();
-      const lo = d.data()?.lo;
-      if (Array.isArray(lo) && lo.length) bangLoGia.set(khoa, lo); else bangLoGia.delete(khoa);
-      bang.set(khoa, gt);
-      bang.set(khoa.toLowerCase(), gt);
-      bangGiaVon.set(khoa, gt); bangGiaVon.set(khoa.toLowerCase(), gt);
-    });
-    const tra = (k) => {
-      if (k == null) return null;
-      const s = String(k).trim();
-      return bang.get(s) ?? bang.get(s.toLowerCase()) ?? null;
-    };
-    allSKUs.forEach(s => {
-      const gt = tra(s.sku) ?? tra(s.id);
-      if (gt != null) s.giaVon = gt;
-    });
+    const q = { from: [{ collectionId: 'gia_von' }], select: { fields: ['giaVon', 'lo', 'dbLuc'].map(f => ({ fieldPath: f })) } };
+    if (ts) q.where = { fieldFilter: { field: { fieldPath: 'dbLuc' }, op: 'GREATER_THAN_OR_EQUAL', value: { timestampValue: new Date(ts - 2000).toISOString() } } };   // lùi 2 giây cho chắc
+    const r = await fetch(`${LN_FS}:runQuery`, { method: 'POST', signal: ngat.signal, headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ structuredQuery: q }) });
+    if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { khongQuyen: r.status === 403 });
+    const d = {}; let moc = 0;
+    (await r.json()).forEach(x => { if (!x.document) return; const f = lnFsMap(x.document.fields || {}), lo = Array.isArray(f.lo) ? f.lo.map(l => ({ gia: Number(l?.gia) || 0, sl: Number(l?.sl) || 0 })) : [];
+      d[x.document.name.split('/').pop()] = lo.length ? [Number(f.giaVon) || 0, lo] : [Number(f.giaVon) || 0];
+      moc = Math.max(moc, Date.parse(x.document.fields?.dbLuc?.timestampValue || '') || 0); });
+    return { d, moc };
+  } finally { clearTimeout(hen); }
+}
+function gvApBang(d) {   // d: { mã: [giá vốn, lô?] } -> bảng tra chịu được khác hoa/thường, khoảng trắng thừa
+  Object.entries(d).forEach(([id, [gt, lo]]) => {
+    const khoa = String(id).trim();
+    if (lo?.length) bangLoGia.set(khoa, lo); else bangLoGia.delete(khoa);
+    bangGiaVon.set(khoa, gt); bangGiaVon.set(khoa.toLowerCase(), gt);
+  });
+  allSKUs.forEach(s => { const gt = traGiaVon(s.sku) ?? traGiaVon(s.id); if (gt != null) s.giaVon = gt; });
+}
+async function napGiaVonThat() {
+  if (!currentUser) return;
+  const may = gvDocMay(), conMoi = may && Date.now() - may.du < DB_DAY_DU_MOI;
+  if (may) { gvApBang(may.d); if (document.getElementById('hanghoa-list') && !dangThaoTacHangHoa()) renderHangHoaList(); }   // hiện ngay bản lưu trên máy
+  try {
+    const { d, moc } = await gvDocMayChu(conMoi ? may.ts : 0);
+    if (!conMoi && !Object.keys(d).length) return;
+    gvApBang(d);
+    gvGhiMay({ d: conMoi ? { ...may.d, ...d } : d, ts: Math.max(moc, conMoi ? may.ts : 0) || (Date.now() - 60000), du: conMoi ? may.du : Date.now() });
   } catch(e) {
-    // Không đủ quyền (nhân viên/quản lý) — đúng như thiết kế, không phải lỗi
+    if (e.khongQuyen) { gvGhiMay(null); return; }   // không đủ quyền (nhân viên/quản lý) — đúng như thiết kế, không phải lỗi
+    console.warn('[giá vốn] đọc thẳng máy chủ lỗi' + (may ? ', dùng bản lưu trên máy:' : ', dùng cách cũ:'), e.message);
+    if (may) return;
+    try { const bang = await dongBoMotLan('gia_von', (w) => query(collection(db, 'gia_von'), ...w)); gvApBang(Object.fromEntries([...bang].map(([id, x]) => [id, [Number(x?.giaVon) || 0, Array.isArray(x?.lo) ? x.lo : null]]))); } catch(e2) {}
   }
 }
 
@@ -37821,7 +37838,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v988</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v989</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -37879,7 +37896,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v988</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v989</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -37929,7 +37946,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v988</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v989</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -37946,7 +37963,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v988</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v989</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
