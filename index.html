@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 989;
+  const APP_VERSION = 990;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -5209,9 +5209,24 @@ async function donSanGanDay(c, dk, soNgay, gioiHan, ten) {
     try { const s = await getDocs(query(c, ...dk, limit(gioiHan))); baoChamTran(ten, s.size, gioiHan); return s; } catch(e2) { return null; }
   }
 }
+// v990: đọc thẳng máy chủ (0,4 giây). Đường cũ qua bộ nhớ đệm chung trên máy phải chờ tới 20 giây khi bộ đệm lớn / mở nhiều tab.
+function donSanTaiThang() {
+  const tu = (n) => ['ngayDat', '>=', new Date(Date.now() - n * 86400000)], q = (dk, sap, lim) => docThang('don_hang_san', dk, sap, lim);
+  const ganDay = (dk, n, lim, ten) => q([...dk, tu(n)], 'ngayDat', lim).then(s => { baoChamTran(ten, s.size, lim); return s; });
+  return Promise.all([
+    q([], 'ngayDat', SO_DON_TAI_VE),
+    q([['coHoaDon', '==', false], ['trangThaiDatHang', '==', 'Phiếu tạm']], null, 500),
+    ganDay([['trangThaiGiaoMa', '==', 1]], 7, 1000, 'Đơn sàn chưa giao'),
+    q([['canTimTaiXe', '==', true]], null, 100),
+    ganDay([['trangThaiGiaoMa', '==', 6], ['daInVanDon', '==', true]], 30, 300, 'Đơn hủy đã in tem'),
+    ganDay([['trangThaiGiaoMa', '==', 6], ['daInVanDonSan', '==', true]], 30, 300, 'Đơn hủy đã in tem sàn'),
+    q([['coTachKien', '==', true]], null, 200)
+  ]);
+}
 async function loadDonHangSan() {
   const c = collection(db, 'don_hang_san');
-  const [moi, phieuTam, chuaGiao, canTaiXe, huyIn, huyInSan, tachKienDs] = await Promise.all([
+  const thang = await donSanTaiThang().catch(e => { console.warn('[đơn sàn] đọc thẳng máy chủ lỗi, dùng cách cũ:', e.message); return null; });
+  const [moi, phieuTam, chuaGiao, canTaiXe, huyIn, huyInSan, tachKienDs] = thang || await Promise.all([
     getDocs(query(c, orderBy('ngayDat', 'desc'), limit(SO_DON_TAI_VE))),
     getDocs(query(c, where('coHoaDon', '==', false), where('trangThaiDatHang', '==', 'Phiếu tạm'), limit(500))).catch(() => null),
     donSanGanDay(c, [where('trangThaiGiaoMa', '==', 1)], 7, 1000, 'Đơn sàn chưa giao'),
@@ -8962,6 +8977,32 @@ function lnFsGiai(v) {
   return null;
 }
 const lnFsMap = (f) => Object.fromEntries(Object.entries(f).map(([k, v]) => [k, lnFsGiai(v)]));
+// v990: đọc thẳng máy chủ cho màn Đơn hàng sàn, thẻ kho — ngày giờ giữ kiểu Timestamp như cách đọc cũ nên phần còn lại của app dùng y như trước.
+// dk: [[trường, '==' | '>=' | '<', giá trị]] · sap: trường xếp mới nhất trước (null = không xếp). Lỗi thì ném ra để nơi gọi dùng cách cũ.
+function dtGiai(v) {
+  if (v && typeof v === 'object') {
+    if ('timestampValue' in v) return Timestamp.fromDate(new Date(v.timestampValue));
+    if ('mapValue' in v) return dtMap(v.mapValue.fields || {});
+    if ('arrayValue' in v) return (v.arrayValue.values || []).map(dtGiai);
+  }
+  return lnFsGiai(v);
+}
+const dtMap = (f) => Object.fromEntries(Object.entries(f).map(([k, v]) => [k, dtGiai(v)]));
+async function docThang(col, dk, sap, gioiHan) {
+  const tok = await currentUser.getIdToken(), ngat = new AbortController(), hen = setTimeout(() => ngat.abort(), 15000);
+  try {
+    const gt = (x) => x instanceof Date ? { timestampValue: x.toISOString() } : typeof x === 'boolean' ? { booleanValue: x } : typeof x === 'number' ? { integerValue: String(x) } : { stringValue: String(x) };
+    const OP = { '==': 'EQUAL', '>=': 'GREATER_THAN_OR_EQUAL', '<': 'LESS_THAN' };
+    const loc = dk.map(([f, op, v]) => ({ fieldFilter: { field: { fieldPath: f }, op: OP[op], value: gt(v) } }));
+    const q = { from: [{ collectionId: col }], limit: gioiHan };
+    if (loc.length) q.where = loc.length === 1 ? loc[0] : { compositeFilter: { op: 'AND', filters: loc } };
+    if (sap) q.orderBy = [{ field: { fieldPath: sap }, direction: 'DESCENDING' }];
+    const r = await fetch(`${LN_FS}:runQuery`, { method: 'POST', signal: ngat.signal, headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ structuredQuery: q }) });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const docs = (await r.json()).filter(x => x.document).map(x => { const data = dtMap(x.document.fields || {}); return { id: x.document.name.split('/').pop(), data: () => data }; });
+    return { docs, size: docs.length };
+  } finally { clearTimeout(hen); }
+}
 const LN_FS = 'https://firestore.googleapis.com/v1/projects/cua-aquarium/databases/(default)/documents';
 // v971: truy vấn có giới hạn số dòng — chạm giới hạn thì BÁO (số liệu có thể thiếu), không im lặng
 const daBaoTran = new Set();
@@ -14828,6 +14869,17 @@ window.dhLuuNhapKho = async function() {
 // số đó. Giá vốn vẫn hiện cho Admin như bên Hàng hóa.
 // Kiểm kho tách sang tab riêng để màn hình này gọn, chỉ dùng để tra cứu.
 // ==========================================================================
+// v990: thẻ kho chung — số còn của CẢ HAI kho sau từng dòng. Mỗi dòng chỉ ghi tồn của một kho nên đi từ cũ tới mới, nhớ tồn từng kho
+// (kể cả các lần app tự chuyển qua lại, vốn không hiện) rồi cộng lại. Kho tải chạm 100 dòng thì các dòng cũ hơn không đủ dữ liệu -> bỏ trống.
+function theKhoConChung(haiKho, tonNay, ms) {
+  const con = new Map(), ton = {}, tuDong = (g) => /^Kho chung:/.test(String(g.loaiGiaoDich || ''));
+  const tat = haiKho.flat().sort((a, b) => ms(a) - ms(b) || tuDong(b) - tuDong(a));
+  ['san', 'cuahang'].forEach((k, i) => { const dau = tat.find(g => g.kho === k && g.tonSau != null);
+    ton[k] = !dau ? Number(tonNay(k)) || 0 : haiKho[i].length < 100 && /^Chốt tồn đầu kỳ/.test(String(dau.loaiGiaoDich || '')) ? Number(dau.tonSau) || 0 : (Number(dau.tonSau) || 0) - (Number(dau.soLuong) || 0); });
+  const tu = Math.max(0, ...haiKho.map(l => l.length >= 100 ? Math.min(...l.map(ms)) : 0));
+  tat.forEach(g => { ton[g.kho] = g.tonSau != null ? Number(g.tonSau) || 0 : ton[g.kho] + (Number(g.soLuong) || 0); if (ms(g) >= tu) con.set(g, r3(ton.san + ton.cuahang)); });
+  return con;
+}
 window.moTheKho = async function(maSku, maKho = 'cuahang') {
   const sku = allSKUs.find(s => s.sku === maSku);
   if (!sku) return;
@@ -14867,15 +14919,17 @@ window.moTheKho = async function(maSku, maKho = 'cuahang') {
 
   try {
     // Lọc kho ngay trong truy vấn — hai kho chung một danh sách thì rất khó đọc
-    const taiKho = async (k) => (await getDocs(query(collection(db, 'the_kho'),
-      where('sku', '==', maSku), where('kho', '==', k),
-      orderBy('thoiGian', 'desc'), limit(100)))).docs.map(d => d.data());
+    const taiKho = async (k) => (await docThang('the_kho', [['sku', '==', maSku], ['kho', '==', k]], 'thoiGian', 100).catch(e => { console.warn('[thẻ kho] dùng cách cũ:', e.message);
+      return getDocs(query(collection(db, 'the_kho'), where('sku', '==', maSku), where('kho', '==', k), orderBy('thoiGian', 'desc'), limit(100))); })).docs.map(d => d.data());
     const ms = (g) => g.thoiGian?.toMillis?.() || 0;
+    const haiKho = laChung ? await Promise.all([taiKho('san'), taiKho('cuahang')]) : null;
     const ds = laChung
-      ? [...await taiKho('san'), ...await taiKho('cuahang')]
+      ? haiKho.flat()
           .filter(g => !/^Kho chung:/.test(String(g.loaiGiaoDich || '')))
           .sort((a, b) => ms(b) - ms(a)).slice(0, 100)
       : await taiKho(maKho);
+    const conChung = laChung ? theKhoConChung(haiKho, (k) => layTon(sku, k), ms) : null;
+    const tonSauCua = (g) => laChung ? conChung.get(g) : g.tonSau;
     const el = document.getElementById('the-kho-noidung');
     if (!ds.length) { el.innerHTML = ''; return; }
     // Phiếu chuyển kho đã sửa / xóa: gạch dòng gốc, hiện số đúng ngay dưới, ẩn các dòng "Sửa/Xóa phiếu" (chỉ là phần chênh lệch).
@@ -14900,13 +14954,13 @@ window.moTheKho = async function(maSku, maKho = 'cuahang') {
     for (const [o, ds2] of suaCua) {
       const i = asc.indexOf(o);
       for (const { e, j } of ds2) for (let k = i + 1; k < j; k++) {
-        const g = asc[k]; if (g.kho === o.kho && g !== e) bu.set(g, (bu.get(g) || 0) + (Number(e.soLuong) || 0));
+        const g = asc[k]; if ((laChung || g.kho === o.kho) && g !== e) bu.set(g, (bu.get(g) || 0) + (Number(e.soLuong) || 0));
       }
     }
     const tg = (g) => { const t = g.thoiGian?.toDate ? g.thoiGian.toDate() : null;
       return t ? t.toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit', year: '2-digit' }) : ''; };
     const so = (n) => `${Number(n) < 0 ? '' : '+'}${n}`;
-    const con = (g, n) => g.tonSau != null && !laChung ? `<div style="font-size:11px;color:var(--text2)">còn ${n}</div>` : '';
+    const con = (g, n) => tonSauCua(g) != null ? `<div style="font-size:11px;color:var(--text2)">còn ${n}</div>` : '';
     el.innerHTML = ds.filter(g => !daGop.has(g)).map(g => {
       const am = Number(g.soLuong) < 0, b = bu.get(g) || 0;
       const meta = `<div style="font-size:11px;color:var(--text2)">${tg(g)}${g.maChungTu ? ` · ${escHtml(g.maChungTu)}` : ''}${g.nguoiTao ? ` · ${escHtml(g.nguoiTao)}` : ''}</div>`;
@@ -14922,7 +14976,7 @@ window.moTheKho = async function(maSku, maKho = 'cuahang') {
             <div style="font-size:13px;font-weight:600;text-decoration:line-through;color:var(--text2)">${escHtml(g.loaiGiaoDich || '')}</div>${meta}
           </div>
           <div style="text-align:right;flex-shrink:0;text-decoration:line-through;color:var(--text2)">
-            <div style="font-size:14px;font-weight:600">${so(g.soLuong)}</div>${con(g, g.tonSau)}
+            <div style="font-size:14px;font-weight:600">${so(g.soLuong)}</div>${con(g, tonSauCua(g))}
           </div>
         </div>
         <div style="display:flex;gap:10px;margin-top:5px;padding:6px 8px;border-radius:8px;background:#FFFBEB;border:1px solid #FDE68A">
@@ -14931,7 +14985,7 @@ window.moTheKho = async function(maSku, maKho = 'cuahang') {
             ${sua.map(x => `<div style="color:var(--text2)">${escHtml(x.e.nguoiTao || '')} ${xoa && x.e === cuoi ? 'xóa' : 'sửa'} lúc ${tg(x.e)} (${so(x.e.soLuong)})</div>`).join('')}
           </div>
           <div style="text-align:right;flex-shrink:0">
-            <div style="font-size:16px;font-weight:700;color:${dung < 0 ? 'var(--red)' : dung > 0 ? 'var(--green)' : 'var(--text2)'}">${so(dung)}</div>${con(g, (Number(g.tonSau) || 0) + tong + b)}
+            <div style="font-size:16px;font-weight:700;color:${dung < 0 ? 'var(--red)' : dung > 0 ? 'var(--green)' : 'var(--text2)'}">${so(dung)}</div>${con(g, (Number(tonSauCua(g)) || 0) + tong + b)}
           </div>
         </div>
       </div>`;
@@ -14944,7 +14998,7 @@ window.moTheKho = async function(maSku, maKho = 'cuahang') {
         </div>
         <div style="text-align:right;flex-shrink:0">
           <div style="font-size:16px;font-weight:700;color:${am ? 'var(--red)' : 'var(--green)'}">${so(g.soLuong)}</div>
-          ${con(g, (Number(g.tonSau) || 0) + b)}
+          ${con(g, (Number(tonSauCua(g)) || 0) + b)}
         </div>
       </div>`;
     }).join('');
@@ -37838,7 +37892,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v989</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v990</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -37896,7 +37950,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v989</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v990</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -37946,7 +38000,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v989</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v990</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -37963,7 +38017,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v989</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v990</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
