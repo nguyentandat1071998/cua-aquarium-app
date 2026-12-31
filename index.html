@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 990;
+  const APP_VERSION = 991;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -21882,7 +21882,7 @@ async function renderHeThong(man = 'hethong') {
       htThe('Trạm in (máy POS)', `<div id="ht-tramin"><div class="loading">Đang tải...</div></div>`),
       htThe('Trạm in tem (laptop cắm máy in đơn)', `<div id="ht-tramtem"><div class="loading">Đang tải...</div></div>`),
       htThe('🎥 Camera đóng gói', `<p style="font-size:13px;margin-bottom:8px">Gán camera Imou cho từng nhân viên đóng gói. Khi nhân viên quét đơn và bấm Hoàn thành đóng gói, app lấy video từ camera đã gán cho người đó.</p>
-      <button class="btn-outline" style="width:100%" onclick="dgMoGanCamera()">⚙ Gán camera cho nhân viên</button>`),
+      <button class="btn-outline" style="width:100%" onclick="dgMoGanCamera()">⚙ Gán camera · Máy lấy video</button>`),
       muc('thanhtoan', 'Thanh toán'), '<div id="ht-thanhtoan"><div class="loading">Đang tải...</div></div>',
       muc('ketnoi', 'Kết nối'), htThe('Kết nối KiotViet (Bán Online)', `<div id="ht-kol"><div class="loading">Đang tải...</div></div>`),
       htThe('Đồng bộ hàng hóa & tồn kho sang KiotViet', `<div id="ht-ghigoc"></div>`),
@@ -25393,12 +25393,24 @@ async function knTai() {
     const [kq, cho] = await Promise.all([goiWorkerAdmin('dg-video', { lam: 'kn', ma }), knPhienCho(ma)]);
     if (knMo?.ma !== ma) return;
     if (!kq.success) throw new Error(kq.error || 'Lỗi');
-    Object.assign(knMo, { thuMuc: { id: kq.id, link: kq.link || '' }, files: kq.files || [], ghiChu: kq.ghiChu || '', nguoiGhiChu: kq.nguoiGhiChu || '', tbAdmin: kq.tbAdmin || '', hoanThanh: kq.hoanThanh || null, dgTuLuu: kq.dgTuLuu || '', dgTuLuuLoi: kq.dgTuLuuLoi || '', cho });
+    Object.assign(knMo, { thuMuc: { id: kq.id, link: kq.link || '' }, files: kq.files || [], ghiChu: kq.ghiChu || '', nguoiGhiChu: kq.nguoiGhiChu || '', tbAdmin: kq.tbAdmin || '', hoanThanh: kq.hoanThanh || null, dgTuLuu: kq.dgTuLuu || '', dgTuLuuLoi: kq.dgTuLuuLoi || '', mayMo: !!kq.mayMo, imouHetDen: Number(kq.imouHetDen) || 0, cho });
   } catch(e) { if (knMo?.ma === ma) knMo.loi = e.message; }
   if (knMo?.ma === ma) { knMo.dangTai = false; knVe(); }
   if (coQuyen('kn_quay')) for (const p of (knMo?.cho || [])) if (!knDangTai.has(p.id) && p.trangThai !== 'loi') knTaiPhien(p.id);
 }
 window.knTai = knTai;
+// v991: xếp lại việc lấy video đóng gói (máy cửa hàng lấy trước, máy tắt thì qua Imou)
+window.knLayLaiDG = async function() {
+  const ma = knMo?.ma, nut = document.getElementById('kn-nut-laylai'); if (!ma) return;
+  if (nut) { nut.disabled = true; nut.textContent = 'Đang gửi...'; }
+  try {
+    const kq = await goiWorkerAdmin('dg-video', { lam: 'laylai', ma });
+    if (!kq.success) throw new Error(kq.error || 'Lỗi');
+    showToast(kq.mayMo ? 'Đã giao cho máy ở cửa hàng' : kq.imouHetDen ? 'Đã xếp hàng — Imou hết dung lượng, chờ máy ở cửa hàng mở' : 'Đã xếp hàng lấy video');
+    if (!kq.mayMo && !kq.imouHetDen) window.tlChaySau?.(2000);
+  } catch(e) { showToast('Chưa gửi được: ' + loiDeHieu(e.message), true); }
+  if (knMo?.ma === ma) knTai();
+};
 function knVe() {
   const M = knMo; if (!M) return;
   const coFile = (tien) => M.files.find(f => f.ten.startsWith(tien));
@@ -25438,8 +25450,11 @@ function knVe() {
         <div style="font-size:13.5px;white-space:pre-wrap;word-break:break-word;margin-top:6px">${M.ghiChu ? escHtml(M.ghiChu) : '<span style="color:var(--text2)">Chưa có ghi chú</span>'}</div>
         ${qQuay ? `<button class="btn-outline" style="width:100%;margin:10px 0 0;padding:11px;font-size:14.5px;font-weight:600;background:var(--surface)" onclick="knMoGhiChu()">${M.ghiChu ? '✏️ Sửa ghi chú' : '➕ Thêm ghi chú'}</button>` : ''}</div>
       ${dongFile('VideoDongGoi_', '📦 Video đóng gói')}
-      ${!coFile('VideoDongGoi_') && ['cho', 'dang'].includes(M.dgTuLuu) ? `<div style="font-size:12.5px;color:#0F766E;margin:6px 0">${tlDang?.ma === M.ma ? '🎥 Máy này đang tự ghi video đóng gói…' : '⏳ Đang chờ tự lưu video đóng gói — máy nào mở app (có quyền lưu video đóng gói) sẽ tự ghi và lưu vào đây.'}</div>` : ''}
-      ${!coFile('VideoDongGoi_') && M.dgTuLuu === 'bo' ? `<div style="font-size:12.5px;color:#B45309;margin:6px 0">Không tự lưu được video đóng gói${M.dgTuLuuLoi ? ': ' + escHtml(loiDeHieu(M.dgTuLuuLoi)) : ''} — bấm Xem & lưu bên dưới để thử bằng tay.</div>` : ''}
+      ${!coFile('VideoDongGoi_') && ['cho', 'dang'].includes(M.dgTuLuu) ? `<div style="font-size:12.5px;color:#0F766E;margin:6px 0">${tlDang?.ma === M.ma ? '🎥 Máy này đang tự ghi video đóng gói…' : M.mayMo ? (M.dgTuLuu === 'dang' ? '💻 Máy ở cửa hàng đang lấy video từ camera…' : '⏳ Đã giao cho máy ở cửa hàng, vài phút nữa có video ở đây.')
+        : M.imouHetDen ? `⏳ Hết dung lượng Imou tháng này. App tự lấy khi máy ở cửa hàng mở, hoặc từ ngày ${new Date(M.imouHetDen).toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit' })}.`
+        : '⏳ Đang chờ tự lưu video đóng gói — máy nào mở app (có quyền lưu video đóng gói) sẽ tự ghi và lưu vào đây.'}</div>` : ''}
+      ${!coFile('VideoDongGoi_') && M.dgTuLuu === 'bo' ? `<div style="font-size:12.5px;color:#B45309;margin:6px 0">Không tự lưu được video đóng gói${M.dgTuLuuLoi ? ': ' + escHtml(loiDeHieu(M.dgTuLuuLoi)) : ''} — bấm Lấy lại để thử lần nữa.</div>` : ''}
+      ${!coFile('VideoDongGoi_') && !['cho', 'dang'].includes(M.dgTuLuu) && (qQuay || qDG) ? `<button class="btn-g" id="kn-nut-laylai" style="width:100%;margin:6px 0 0" onclick="knLayLaiDG()">↻ ${M.dgTuLuu === 'bo' ? 'Lấy lại' : 'Tự lấy'} video đóng gói</button>` : ''}
       ${qDG ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 12px">
         <button class="btn-outline" style="flex:1;margin:0" onclick="dgXemVideo('${escHtml(M.donId)}', null, null, { kn: '${escHtml(M.ma)}' })">🎥 Xem & lưu video đóng gói</button></div>` : ''}
       ${qLink && M.thuMuc?.link ? `<div style="background:var(--bg);border-radius:8px;padding:8px 10px;font-size:12.5px">Link thư mục gửi sàn:
@@ -25685,15 +25700,59 @@ window.knHuyQuay = async function() {
 };
 
 // Admin: gán camera cho từng nhân viên đóng gói
+// ===== v991: MÁY LẤY VIDEO Ở CỬA HÀNG (chương trình CUA Video trên Windows) =====
+let dgMayMa = null;   // { ma, het } mã ghép vừa tạo
+async function dgTaiMay() {
+  const o = document.getElementById('dg-may-than'); if (!o) return;
+  const kq = await goiWorkerAdmin('dg-video', { lam: 'may-ds' }).catch(e => ({ success: false, error: e.message }));
+  if (!document.getElementById('dg-may-than')) return;
+  if (dgMayMa && (kq.ds || []).some(m => m.lanCuoi > dgMayMa.luc && !dgMayMa.cu.includes(m.id))) { dgMayMa = null; showToast('✓ Đã ghép máy lấy video'); }
+  const TT = { ok: 'mật khẩu đúng', sai: 'sai mật khẩu', chuaMK: 'chưa nhập mật khẩu', khongThay: 'không thấy trong mạng' };
+  const tenCam = (id) => dgMayCam[id] || '…' + String(id).slice(-4);
+  o.innerHTML = `<div style="margin-top:16px;padding-top:12px;border-top:2px solid var(--border)">
+    <b style="font-size:15px">Máy lấy video ở cửa hàng</b>
+    <div style="font-size:12.5px;color:var(--text2);margin:3px 0 8px">Máy tính cài chương trình CUA Video lấy video thẳng từ camera, không tốn dung lượng Imou. Máy tắt thì app tự lấy qua Imou.</div>
+    ${kq.success === false ? `<p class="info-note" style="color:#B91C1C">${escHtml(loiDeHieu(kq.error || 'Lỗi'))}</p>` : (kq.ds || []).map(m => { const xau = Object.entries(m.cam || {}).filter(([, t]) => t !== 'ok');
+      return `<div style="padding:8px 0;border-bottom:1px solid var(--border)"><div style="display:flex;gap:8px;align-items:center">
+        <span style="flex:1;min-width:0;font-size:14px">💻 ${escHtml(m.ten || 'Máy tính')}</span>
+        <span style="font-size:12.5px;font-weight:600;color:${m.mo ? '#15803D' : '#6B7280'}">${m.mo ? 'Đang mở' : m.lanCuoi ? 'Tắt từ ' + new Date(m.lanCuoi).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : 'Chưa mở'}</span>
+        <button class="btn-xs danger" onclick="dgGoMay('${escHtml(m.id)}')">Gỡ</button></div>
+        ${m.mo && xau.length ? `<div style="font-size:12px;color:#B45309;margin-top:3px">${xau.map(([id, t]) => `${escHtml(tenCam(id))}: ${TT[t] || 'chưa thử'}`).join(' · ')}</div>` : ''}</div>`; }).join('') || '<div style="font-size:13px;color:var(--text2);padding:4px 0">Chưa ghép máy nào</div>'}
+    ${dgMayMa && dgMayMa.het > Date.now() ? `<div style="margin-top:10px;padding:12px;border:1.5px solid #0F766E;border-radius:10px;text-align:center">
+        <div style="font-size:12.5px;color:var(--text2)">Nhập mã này vào chương trình CUA Video</div>
+        <div style="font-size:26px;font-weight:700;letter-spacing:.12em;font-variant-numeric:tabular-nums;margin:2px 0">${escHtml(dgMayMa.ma.slice(0, 4))}-${escHtml(dgMayMa.ma.slice(4))}</div>
+        <div style="font-size:12px;color:var(--text2)">Dùng 1 lần, hết hạn lúc ${new Date(dgMayMa.het).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}</div></div>`
+      : `<button class="btn-outline" id="dg-nut-ma" style="width:100%;margin-top:10px" onclick="dgTaoMaMay()">＋ Tạo mã ghép máy</button>`}</div>`;
+  clearTimeout(dgTaiMay.hen);
+  if (dgMayMa && document.getElementById('dg-cam-modal')?.style.display !== 'none') dgTaiMay.hen = setTimeout(dgTaiMay, 5000);
+}
+const dgMayCam = {};
+window.dgTaoMaMay = async function() {
+  const nut = document.getElementById('dg-nut-ma'); if (nut) { nut.disabled = true; nut.textContent = 'Đang tạo...'; }
+  try {
+    const [cu, kq] = await Promise.all([goiWorkerAdmin('dg-video', { lam: 'may-ds' }), goiWorkerAdmin('dg-video', { lam: 'may-ma' })]);
+    if (!kq.success) throw new Error(kq.error || 'Lỗi');
+    dgMayMa = { ma: kq.ma, het: kq.het, luc: Date.now(), cu: (cu.ds || []).map(m => m.id) };
+  } catch(e) { showToast('Chưa tạo được mã: ' + loiDeHieu(e.message), true); }
+  dgTaiMay();
+};
+window.dgGoMay = async function(id) {
+  if (!await hoiXacNhan('Gỡ máy này? Chương trình CUA Video trên máy đó sẽ ngừng nhận việc, muốn dùng lại phải ghép mã mới.', { nutDongY: 'Gỡ máy' })) return;
+  const kq = await goiWorkerAdmin('dg-video', { lam: 'may-xoa', id }).catch(e => ({ success: false, error: e.message }));
+  showToast(kq.success ? 'Đã gỡ máy' : 'Chưa gỡ được: ' + loiDeHieu(kq.error || ''), !kq.success);
+  dgTaiMay();
+};
 window.dgMoGanCamera = async function() {
-  ddbMoKhung('dg-cam-modal', '⚙ Camera đóng gói', 'Mỗi nhân viên đóng gói ở bàn nào thì chọn camera bàn đó', '<div id="dg-cam-than"><div class="loading">Đang tải danh sách camera...</div></div>',
+  ddbMoKhung('dg-cam-modal', '⚙ Camera đóng gói', 'Mỗi nhân viên đóng gói ở bàn nào thì chọn camera bàn đó', '<div id="dg-cam-than"><div class="loading">Đang tải danh sách camera...</div></div><div id="dg-may-than"></div>',
     `<button class="btn-outline" style="flex:1" onclick="document.getElementById('dg-cam-modal').style.display='none'">Đóng</button>
      <button class="btn-g" style="flex:2;margin:0" onclick="dgLuuCamera()">Lưu</button>`);
   const m = document.getElementById('dg-cam-modal'); if (m) m.style.zIndex = '1500';
   ddbCanhGiua?.('dg-cam-modal');
   try {
+    dgTaiMay().catch(() => {});
     const kq = await goiWorkerAdmin('dg-video', { lam: 'cam' });
     if (!kq.success) throw new Error(kq.error || 'Lỗi');
+    kq.cams.forEach(c => { dgMayCam[c.id] = c.ten; });
     const camDG = [...kq.cams].sort((a, b) => (/đóng gói/i.test(b.ten) - /đóng gói/i.test(a.ten)) || a.ten.localeCompare(b.ten, 'vi'));
     const o = document.getElementById('dg-cam-than'); if (!o) return;
     o.innerHTML = kq.nvs.map(u => `<div style="display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--border)">
@@ -37892,7 +37951,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v990</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v991</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -37950,7 +38009,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v990</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v991</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -38000,7 +38059,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v990</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v991</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -38017,7 +38076,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v990</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v991</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
