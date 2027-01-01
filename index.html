@@ -15,7 +15,7 @@ if (location.protocol === 'http:' && !/^(localhost|127\.|192\.168\.|10\.)/.test(
 // Ô số (tồn kho, giá, số lượng...): lăn chuột khi đang trỏ trong ô KHÔNG đổi số — bỏ chọn ô để trang cuộn bình thường
 document.addEventListener('wheel', (e) => { const el = document.activeElement; if (el && el.tagName === 'INPUT' && el.type === 'number' && (e.target === el || el.contains(e.target))) el.blur(); }, { passive: true, capture: true });
 (function () {
-  const APP_VERSION = 992;
+  const APP_VERSION = 993;
   window.APP_VERSION = APP_VERSION;
   const KHOA = 'cua_ver_target';
   let dangTai = false, banMoi = 0;
@@ -3655,13 +3655,14 @@ window.switchModule = function(mod) {
     }
     return;
   }
-  if (['thanhtoan', 'hethong', 'phanquyen', 'chamcongcd', 'inhoadon', 'ketnoi', 'nhatky', 'congthucthuong', 'loinhuan', 'tinhgiaho', 'vesinh'].includes(mod)) {
+  if (['thanhtoan', 'hethong', 'phanquyen', 'chamcongcd', 'inhoadon', 'ketnoi', 'nhatky', 'congthucthuong', 'loinhuan', 'tinhgiaho', 'vesinh', 'tondauky'].includes(mod)) {
     document.querySelectorAll('.panel').forEach(p => p.style.display = 'none');
     document.getElementById('panel-thietlap-main').style.display = 'block';
     document.getElementById('sub-tab-bar').style.display = 'none';
     if (mod === 'nhatky') renderNhatKy();
     else if (mod === 'loinhuan') renderLoiNhuan();
     else if (mod === 'tinhgiaho') renderTinhGiaHo();
+    else if (mod === 'tondauky') renderTonDauKy();
     else if (mod === 'vesinh') renderVeSinh().catch(() => {});
     else if (mod === 'congthucthuong') { moNVTab('thietlapluong'); return; }
     else if (mod === 'chamcongcd') { moNVTab('calamviec'); return; }
@@ -9757,6 +9758,54 @@ function ghTinhHo(L, W, H, t, maiCach) {
   return { L, W, H, tam, m2: cong('m2Tong'), keoM, tienKeo, tienKinh, tienMai, kinhBan, tienCong, phi, mmMax, von, ban, loi: '',
     hsChung: dsHs.length === 1 ? dsHs[0] : null, thieuGia: tam.some(x => !x.gia) };
 }
+// ===== v993: TỒN ĐẦU KỲ — máy chủ chốt một lần sáng ngày 1, app chỉ đọc rồi xuất file gửi nhóm =====
+const tdkThangHienTai = () => new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 7);
+const TDK_KHO = { ch: 'Cửa hàng', on: 'Kho Online' };
+let tdkThang = '', tdkKq = null;
+// Mã kho chung để ở quầy -> nằm trọn trong file Cửa hàng (cộng cả hai phần), không lặp lại ở file Kho Online
+function tdkDong(kq, kho) {
+  return (kq?.ds || []).map(([ma, ten, nhom, ch, on, chung]) => ({ ma, ten, nhom, sl: kho === 'ch' ? (chung ? Math.round((ch + on) * 1000) / 1000 : ch) : (chung ? 0 : on) })).filter(x => x.sl);
+}
+const tdkTong = (ds) => Math.round(ds.reduce((t, x) => t + x.sl, 0) * 1000) / 1000;
+const tdkGio = (iso) => { const d = new Date(new Date(iso).getTime() + 7 * 3600000).toISOString(); return `${d.slice(11, 16)} ngày ${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}`; };
+async function renderTonDauKy() {
+  const el = document.getElementById('thietlap-content'); if (!el) return;
+  if (currentUserData?.role !== 'admin') { el.innerHTML = '<p class="info-note">Chỉ Admin.</p>'; return; }
+  if (!tdkThang) tdkThang = tdkThangHienTai();
+  const thang = tdkThang;
+  el.innerHTML = `<div style="max-width:560px;margin:0 auto;padding:4px 2px 40px">
+    <h3 style="margin:0 0 10px">Tồn đầu kỳ</h3>
+    <div class="field" style="margin:0 0 12px"><label>Tháng</label><input type="month" value="${thang}" min="2027-01" max="${tdkThangHienTai()}" onchange="tdkDoiThang(this.value)"></div>
+    <div id="tdk-than"><div class="loading">Đang tải...</div></div></div>`;
+  if (tdkKq?.thang !== thang) {
+    let r; try { r = await goiWorkerAdmin('ton-dau-ky', { thang }); } catch(e) { r = { success: false, error: e.message }; }
+    if (activeModule !== 'tondauky' || tdkThang !== thang) return;
+    if (!r.success) { const t = document.getElementById('tdk-than'); if (t) t.innerHTML = `<p class="info-note">${escHtml(r.error || 'Chưa tải được')}</p><button class="btn-outline" onclick="switchModule('tondauky')">Thử lại</button>`; return; }
+    tdkKq = r;
+  }
+  const than = document.getElementById('tdk-than'); if (!than) return;
+  than.innerHTML = ['ch', 'on'].map(k => { const ds = tdkDong(tdkKq, k);
+    return `<div class="sq-the" style="padding:12px;margin-bottom:10px;display:flex;align-items:center;gap:10px">
+      <div style="flex:1;min-width:0"><div style="font-weight:600">${TDK_KHO[k]}</div><div class="sq-ghi" style="margin:2px 0 0">${ds.length.toLocaleString('vi-VN')} mã · tổng ${tdkTong(ds).toLocaleString('vi-VN')}</div></div>
+      <button class="btn-g" style="width:auto;flex-shrink:0;padding:9px 16px;font-size:13px" onclick="tdkTaiFile('${k}')">Tải Excel</button></div>`; }).join('')
+    + `<div class="sq-ghi">Tồn lúc 00:00 ngày 01/${thang.slice(5)}/${thang.slice(0, 4)}, chốt lúc ${tdkGio(tdkKq.luc)}. Số đã chốt không đổi dù tải lại lúc nào.<br>Mã kho chung để ở quầy nên nằm trong file Cửa hàng.</div>`;
+}
+window.tdkDoiThang = (v) => { if (/^\d{4}-\d{2}$/.test(v || '')) { tdkThang = v; renderTonDauKy(); } };
+window.tdkTaiFile = (k) => {
+  const ds = tdkDong(tdkKq, k), th = tdkKq.thang, mm = th.slice(5), yy = th.slice(0, 4);
+  if (!ds.length) { showToast('Kho này không có tồn đầu kỳ', true); return; }
+  const dau = [[`CUA AQUARIUM - TỒN ĐẦU KỲ THÁNG ${mm}/${yy}`], [`Kho: ${TDK_KHO[k]}`], [`Tồn lúc 00:00 ngày 01/${mm}/${yy} (chốt lúc ${tdkGio(tdkKq.luc)})`], []];
+  const hang = dau.length + 1, cuoi = hang + ds.length;
+  const ws = XLSX.utils.aoa_to_sheet([...dau, ['STT', 'Mã hàng', 'Tên hàng', 'Nhóm hàng', 'Tồn đầu kỳ'], ...ds.map((x, i) => [i + 1, x.ma, x.ten, x.nhom, x.sl]), ['', '', 'Tổng cộng', `${ds.length} mã`, { t: 'n', f: `SUM(E${hang + 1}:E${cuoi})`, v: tdkTong(ds) }]]);
+  ws['!cols'] = [{ wch: 6 }, { wch: 24 }, { wch: 58 }, { wch: 34 }, { wch: 12 }];
+  ws['!merges'] = [0, 1, 2].map(r => ({ s: { r, c: 0 }, e: { r, c: 4 } }));
+  ws['!autofilter'] = { ref: `A${hang}:E${cuoi}` };
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, `Ton dau ky ${mm}-${yy}`);
+  XLSX.writeFile(wb, `Ton dau ky ${mm}-${yy} ${k === 'ch' ? 'Cua hang' : 'Kho Online'}.xlsx`);
+  showToast(`Đã xuất ${ds.length} mã`);
+};
+
 async function renderTinhGiaHo() {
   const el = document.getElementById('thietlap-content'); if (!el) return;
   if (currentUserData?.role !== 'admin') { el.innerHTML = '<p class="info-note">Chỉ Admin.</p>'; return; }
@@ -26527,6 +26576,7 @@ const NHOM_MENU = [
     { key: 'bcngay',    ten: 'Báo cáo ngày',       quyen: 'bc_ngay',    moGi: () => switchModule('baocao') },
     { key: 'tknhap',    ten: 'Thống kê chuyển kho', quyen: 'bc_tk_nhap', moGi: () => switchModule('tknhap') },
     { key: 'tkxuat',    ten: 'Thống kê xuất hủy',  quyen: 'bc_tk_xuat', moGi: () => switchModule('tkxuat') },
+    { key: 'tondauky',  ten: 'Tồn đầu kỳ',         chiAdmin: true,       moGi: () => switchModule('tondauky') },
     { key: 'loinhuan',  ten: 'Lợi nhuận',          chiAdmin: true,       moGi: () => switchModule('loinhuan') }
   ]},
   { key: 'thietlap', ten: 'Thiết lập', chiAdmin: true, muc: [
@@ -37955,7 +38005,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 <div id="screen-login">
   <div class="login-box">
     <div class="login-logo">
-      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v992</small></h1>
+      <h1><img src="icon-192.png" style="width:48px;height:48px;border-radius:12px;display:block;margin:0 auto 8px"> CUA Aquarium <small style="opacity:0.4;font-size:10px">v993</small></h1>
       <p>Hệ thống quản lý nội bộ</p>
     </div>
     <label>Email</label>
@@ -38013,7 +38063,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
 
   <!-- SIDEBAR (desktop) -->
   <div class="sidebar">
-    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v992</span></div>
+    <div class="sidebar-brand"><img src="icon-192.png" style="width:28px;height:28px;border-radius:6px;vertical-align:middle;margin-right:6px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v993</span></div>
     <div class="sidebar-section">Module</div>
     <button class="mod-btn purple" id="sidebar-checklist" style="display:none" onclick="switchModule('checklist');updateSidebar('checklist')">Checklist</button>
     <button class="mod-btn green" id="sidebar-nhap" style="display:none" onclick="switchModule('nhap');updateSidebar('nhap')">Chuyển kho</button>
@@ -38063,7 +38113,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
         <span id="ten-man-gon">Menu</span>
       </button>
       </div>
-      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v992</span></div>
+      <div class="brand"><img src="icon-192.png" style="width:24px;height:24px;border-radius:5px;vertical-align:middle;margin-right:5px"> CUA Aquarium <span style="font-size:10px;opacity:0.5">v993</span></div>
       <div class="header-right">
         <button id="lh-nut" class="tb-nut" onclick="event.stopPropagation();lhMo()" title="Lịch hẹn" aria-label="Lịch hẹn" style="display:none">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
@@ -38080,7 +38130,7 @@ select.chon-so-trang{width:auto!important;max-width:110px!important;display:inli
           <div class="user-menu-dropdown" id="mobile-user-menu" style="right:0;left:auto;top:100%">
             <button class="nut-ket-thuc-ca" onclick="event.stopPropagation();document.querySelectorAll('.user-menu-dropdown').forEach(m=>m.classList.remove('open'));thoatCa()" style="display:none;color:var(--red);font-weight:700">Kết thúc ca (check-out)</button>
             <button onclick="kiemTraCamera()">Kiểm tra camera</button>
-            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v992</span></button>
+            <button onclick="kiemTraCapNhatTay()">Kiểm tra cập nhật <span style="opacity:.55;font-size:11px">v993</span></button>
             <button onclick="moDoiMatKhau()">Đổi mật khẩu</button>
             <button onclick="doLogout()">Đăng xuất</button>
           </div>
